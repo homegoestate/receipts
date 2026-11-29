@@ -1539,11 +1539,12 @@ async function prepare(){
 }
 window.freePrepare=()=>run(prepare);
 let printBusy=false;
-window.freePrint=async()=>{if(printBusy)return;printBusy=true;try{return await run(async()=>{
+window.freePrint=async(returnConsultRevision=false)=>{if(printBusy)return;printBusy=true;try{return await run(async()=>{
  const r=await prepare();await document.fonts.ready;autoFitContent();
  document.title=window.receiptFileName(r.snapshot,document.getElementById('internalPrint').checked?'內部歸檔':'收據',r.data.version);
  window.receiptNotice('已開啟列印流程；請在對話框選擇印表機或「另存為 PDF」。取消不會保存 PDF。');
  window.receiptPrintWithTitle();
+ if(returnConsultRevision===true)return r;
  });}finally{printBusy=false;}};
 window.addEventListener('beforeprint',()=>{if(!prepared){$('archiveReadable').textContent='列印預覽／尚未建立列印版本，不可列計申報';$('archiveCode').textContent='';}});
 const oldUpdate=updateView;updateView=function(){oldUpdate();$('firmTaxPermanent').textContent='統一編號：'+C.FIRMS[document.querySelector('input[name="firm"]:checked').value].taxId;for(const id of ['Client','ClientId','Target','Notes'])$('display'+id).textContent=$('input'+id).value;updateDateDisplay($('inputDate').value);};
@@ -1849,6 +1850,7 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
  refreshNegativeNotice();
 })();
 </script>
+<script src="./map-consult.js"></script>
 <script>
 // R5 案件連動＋雲端收據（Claude 2026-11-17）
 // 1) 「選擇案件」：從背表雲端案件帶入抬頭（買方或賣方）、統編（公司）、案件標的、辦理身分套組；收據記住所屬案件。
@@ -1879,6 +1881,13 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
   css.textContent = `
   #hgCaseLink{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;font-size:13px;color:#16394b}
   #hgCaseLink h3{margin:0 0 6px;font-size:14px;font-weight:800}
+  #hgCaseLink details{margin-top:8px;border-top:1px solid #d8e1e4;padding-top:6px}
+  #hgCaseLink summary{font-weight:700;cursor:pointer}
+  #hgCaseLink .mc-fields{display:grid;gap:7px;padding-top:8px}
+  #hgCaseLink .mc-fields label,#hgCaseLink .mc-fields small{display:block}
+  #hgCaseLink .mc-fields input:not([type=checkbox]){display:block;width:100%;min-width:0;border:1px solid #94a3b8;border-radius:5px;padding:6px;font-size:16px}
+  #hgCaseLink .mc-fields a{color:#075985;text-decoration:underline}
+  #hgCaseLink .mc-fields [hidden],#hgCaseLink details[hidden]{display:none}
   #hgCaseLink .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
   #hgCaseLink button,.hgl-dlg button{border:1px solid #94a3b8;background:#fff;color:#16394b;border-radius:5px;padding:4px 10px;font-size:12.5px;font-weight:700;cursor:pointer}
   #hgCaseLink button.pri,.hgl-dlg button.pri{background:#0f766e;border-color:#0f766e;color:#fff}
@@ -1911,6 +1920,13 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
   box.id = 'hgCaseLink'; box.className = 'no-print'; box.setAttribute('data-testid', 'case-link');
   box.innerHTML = '<h3>連動案件（背表）</h3><div class="info" id="hglInfo"></div><div class="row" id="hglBtns"></div><div class="cloud" id="hglCloud" role="status"></div>';
   $('freeFormArea').before(box);
+  const consult = window.createMapConsult?.(box, () => ({
+    signedIn, receiptId:currentReceiptId, caseId:link?.caseId || '',
+    firm:document.querySelector('input[name="firm"]:checked').value, client:trim($('inputClient').value),
+    test:$('freeTest').checked || String(currentReceiptId).startsWith('TEST-'), received:Number($('freeReceived').value),
+    get locked() { return currentReceiptCreatedMeta?._status === 'archived' || (cloud.id === currentReceiptId && cloud.latest > 0) ||
+      localRevisions(currentReceiptId).length > 0 || getReceiptRecords().some(r => r._receiptId === currentReceiptId && r._status === 'archived'); }
+  }));
 
   const dlg = document.createElement('dialog');
   dlg.className = 'hgl-dlg'; dlg.setAttribute('data-testid', 'case-picker');
@@ -1934,6 +1950,7 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
     let text = cloudMsg.text, kind = cloudMsg.kind;
     if (signedIn && cloud.id && cloud.id !== currentReceiptId) { text = '雲端：這張收據按「儲存檔案」或定稿後，會同步存一份到雲端。'; kind = ''; }
     cl.textContent = text; cl.className = 'cloud ' + kind;
+    consult?.render();
   }
 
   // ---------- 登入（與背表、作業台同一組帳號；取消則只存本機） ----------
@@ -2131,7 +2148,7 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
       hydrateReceiptForm(d);
       updatePortalBadge();
       if (window.receiptMarkSaved) window.receiptMarkSaved();
-      cloud = { id: row.receipt_id, version: row.version, latest: row.latest_version, at: row.updated_at };
+      cloud = { id: row.receipt_id, version: row.version, latest: row.latest_version, at: row.updated_at, consult:!!d.mapConsultSettlement };
       const localMax = Math.max(0, ...localRevisions(row.receipt_id).map(r => r.data.version));
       setCloud('雲端：已開啟雲端收據（' + (STATUS[row.status] || row.status) + (row.latest_version ? ' 第 ' + row.latest_version + ' 版' : '') + '，' + (row.updated_by || '') + ' 最後修改）。'
         + (row.latest_version > localMax ? '這張收據是在其他電腦定稿的，這台電腦不能再改版；要更正請到原電腦，或作廢後另開。' : ''), row.latest_version > localMax ? 'warn' : 'ok');
@@ -2155,8 +2172,16 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
     const ex = data.extra || {};
     const revs = localRevisions(id).map(r => ({ version: r.data.version, digest: r.data.digest, reason: r.reason, createdAt: r.createdAt, date: r.data.date, client: r.data.client, received: r.data.received, side: r.data.side, payment: r.data.payment, operator: r.data.operator, test: !!r.data.test }));
     try {
-      const found = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=receipt_id,version,latest_version,revisions,data,updated_by,updated_at');
+      const found = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=receipt_id,status,test,version,latest_version,revisions,data,updated_by,updated_at');
       const row = Array.isArray(found) && found[0] || null;
+      const prior = row?.data?.mapConsultSettlement, proof = opt.consult;
+      // A lost acknowledgement can leave the same confirmed revision on the server.
+      if (proof && prior && row.status === 'final' && !row.test && prior.rid === proof.rid &&
+          prior.verifiedAmountTwd === proof.verifiedAmountTwd && prior.receiptVersion === row.latest_version &&
+          row.latest_version === opt.rev?.data.version && row.revisions?.find(r => r.version === row.latest_version)?.digest === opt.rev.data.digest) {
+        cloud = {id,version:row.version,latest:row.latest_version,at:row.updated_at,consult:true};
+        setCloud('雲端：已核對先前同步的同一版諮詢實收。','ok'); consult?.synced(id,prior); return;
+      }
       if (opt.archive && row && row.data && Object.keys(row.data).length) {
         // 作廢：保留雲端上的收據內容，只加上作廢註記（避免用這台較舊的本機內容蓋掉雲端）
         const mark = {}; ['_status', '_archivedBy', '_archivedByRole', '_archivedAt', '_archiveReason', '_lastAction'].forEach(k => { if (rec && rec[k] !== undefined) mark[k] = rec[k]; });
@@ -2186,11 +2211,49 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
         received: int(ex.received), total: int(data._totalAmount),
         latest_version: Math.max(0, ...revisions.map(r => r.version)), revisions, data, updated_by: op
       };
+      // Confirmed cash belongs to this final revision only. Imported files are never payment evidence.
+      delete data.mapConsultSettlement;
+      const selection = data.extra?.mapConsultDraft;
+      if (selection && row && !opt.archive) {
+        const oldSelection = row.data?.extra?.mapConsultDraft;
+        if ((!oldSelection && row.status !== 'draft') || (oldSelection && oldSelection.rid !== selection.rid) ||
+            row.data?.firm !== body.firm || trim(row.data?.client) !== body.client ||
+            (row.data?.extra?.caseId || '') !== (body.case_id || ''))
+          throw Error('諮詢編號不能覆寫已定稿收據或另一筆雲端草稿，請重新確認收據。');
+      }
+      if (proof) {
+        const rev = opt.rev?.data, source = opt.rev?.snapshot?.extra?.mapConsultDraft;
+        if (!rev || rev.test || body.test || body.status !== 'final' || rev.version !== body.latest_version ||
+            rev.id !== proof.receiptId || !source || source.rid !== proof.rid || body.firm !== proof.firm ||
+            body.client !== proof.client || (body.case_id || '') !== proof.caseId ||
+            !Number.isSafeInteger(proof.verifiedAmountTwd) || proof.verifiedAmountTwd < 1 || proof.verifiedAmountTwd > body.received)
+          throw Error('這次定稿與核實時的收據內容不同，請重新核對。');
+        if (row && (row.status !== 'draft' || row.latest_version > 0))
+          throw Error('雲端收據已定稿或作廢，不能加掛本次諮詢款。');
+        if (row && (row.test || trim(row.data?.client) !== proof.client || row.data?.firm !== proof.firm ||
+            (row.data?.extra?.caseId || '') !== proof.caseId ||
+            (row.data?.extra?.mapConsultDraft && row.data.extra.mapConsultDraft.rid !== proof.rid)))
+          throw Error('雲端草稿的抬頭、案件或諮詢編號與本次核實不同。');
+        data.mapConsultSettlement = {rid:proof.rid,verifiedAmountTwd:proof.verifiedAmountTwd,
+          verifiedAt:new Date().toISOString(),receiptVersion:rev.version};
+      } else if (prior && body.status === 'final' && body.latest_version === prior.receiptVersion) {
+        if (body.test !== row.test || body.firm !== row.data.firm || body.client !== trim(row.data.client) ||
+            (body.case_id || '') !== (row.data.extra?.caseId || '') || body.received !== Number(row.data.extra?.received))
+          throw Error('本張諮詢實收已定稿，更正請使用原收據的正式改版或作廢流程。');
+        data.mapConsultSettlement = prior;
+      }
       let out;
       if (!row) out = await api('case_receipts', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ receipt_id: id, created_by: op, ...body }) });
       else out = await api('case_receipts?receipt_id=eq.' + enc(id) + '&version=eq.' + row.version, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(body) });
       if (!Array.isArray(out) || out.length !== 1) { setCloud('雲端：雲端上這張收據剛被其他人修改，這次只存在這台電腦，沒有覆蓋雲端。請重新開啟雲端版本。', 'err'); return; }
-      cloud = { id, version: out[0].version, latest: out[0].latest_version, at: out[0].updated_at };
+      cloud = { id, version: out[0].version, latest: out[0].latest_version, at: out[0].updated_at, consult:!!out[0].data?.mapConsultSettlement };
+      if (proof) {
+        const saved = out[0].data?.mapConsultSettlement;
+        if (out[0].status !== 'final' || out[0].test || saved?.rid !== proof.rid ||
+            saved?.verifiedAmountTwd !== proof.verifiedAmountTwd || saved?.receiptVersion !== out[0].latest_version)
+          throw Error('回傳的諮詢實收與本次核實內容不符，請重開雲端收據核對。');
+        consult?.synced(id,saved);
+      }
       const t = new Date(out[0].updated_at).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' });
       setCloud('雲端：已同步 ' + t + '（' + (STATUS[out[0].status] || out[0].status) + (out[0].latest_version ? ' 第 ' + out[0].latest_version + ' 版' : '') + (body.case_id ? '，已掛在案件 ' + (body.case_no || '') : '，未連結案件') + '）。', 'ok');
     } catch (e) {
@@ -2220,14 +2283,21 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
     } catch (e) { setCloud('雲端：無法確認雲端定稿版本（' + e.message + '），本次照常定稿，完成後再同步。', 'warn'); }
     return true;
   }
-  const wrapFinal = orig => async function () {
+  const wrapFinal = (orig, printing = false) => async function () {
     const id = currentReceiptId;
+    let proof;
+    try { proof = consult?.capture(); } catch (e) { alert(e.message); return null; }
     if (!(await versionGuard(id))) return null;
-    const r = await orig.apply(this, arguments);
-    if (r && r.data && r.data.id === id) queueSync(id, { rev: r });
+    if (currentReceiptId !== id) return null;
+    try {
+      if (proof && JSON.stringify(proof) !== JSON.stringify(consult.capture())) throw Error('收據已變更，請重新核實諮詢款。');
+    } catch (e) { alert(e.message); return null; }
+    const consultPrint = Boolean(proof || consult?.extra().mapConsultDraft || (cloud.id === id && cloud.consult));
+    const r = printing ? await orig.call(this, consultPrint) : await orig.apply(this, arguments);
+    if (r && r.data && r.data.id === id) await queueSync(id, { rev: r, consult:proof });
     return r;
   };
-  if (window.freePrint) window.freePrint = wrapFinal(window.freePrint);
+  if (window.freePrint) window.freePrint = wrapFinal(window.freePrint, true);
   if (window.freePrepare) window.freePrepare = wrapFinal(window.freePrepare);
 
   // 作廢／封存後同步（作廢後雲端不能恢復）
@@ -2242,8 +2312,8 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
 
   // 收據的「extra」帶上所屬案件（getExtra／setExtra 會呼叫）
   window.HGCaseLink = {
-    extra: () => link ? { caseId: link.caseId, caseNo: link.caseNo, caseName: link.caseName } : {},
-    restore: d => { link = d && d.caseId ? { caseId: String(d.caseId), caseNo: trim(d.caseNo), caseName: trim(d.caseName) } : null; render(); }
+    extra: () => ({...(link ? {caseId:link.caseId,caseNo:link.caseNo,caseName:link.caseName} : {}), ...consult?.extra()}),
+    restore: d => { link = d && d.caseId ? { caseId: String(d.caseId), caseNo: trim(d.caseNo), caseName: trim(d.caseName) } : null; consult?.restore(d); render(); }
   };
 
   // ---------- 開頁 ----------
