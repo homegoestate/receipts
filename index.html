@@ -1,6 +1,16 @@
 <!DOCTYPE html>
 <html lang="zh-TW">
 <head>
+    <script>
+      if (/^#staffConsult(?:=|&|$)/.test(location.hash)) document.documentElement.classList.add('staff-consult-route');
+      window.addEventListener('hashchange', function () {
+        if (!document.documentElement.classList.contains('staff-consult-route') && /^#staffConsult(?:=|&|$)/.test(location.hash)) location.reload();
+      });
+    </script>
+    <style>
+      @media screen {html.staff-consult-route body > :not(#staffConsultHub):not(#hg-case-login){display:none!important}}
+      @media print {#staffConsultHub,#hg-case-login{display:none!important}html.staff-consult-route:not(.staff-consult-print) body > *{display:none!important}}
+    </style>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>宏國｜易丞 收據與印花稅核對｜穩定修正版 20260917 R4｜負數提醒不阻擋</title>
@@ -1546,7 +1556,7 @@ window.freePrint=async(returnConsultRevision=false)=>{if(printBusy)return;printB
  window.receiptPrintWithTitle();
  if(returnConsultRevision===true)return r;
  });}finally{printBusy=false;}};
-window.addEventListener('beforeprint',()=>{if(!prepared){$('archiveReadable').textContent='列印預覽／尚未建立列印版本，不可列計申報';$('archiveCode').textContent='';}});
+window.addEventListener('beforeprint',()=>{if(!prepared && !document.documentElement.classList.contains('staff-consult-print')){$('archiveReadable').textContent='列印預覽／尚未建立列印版本，不可列計申報';$('archiveCode').textContent='';}});
 const oldUpdate=updateView;updateView=function(){oldUpdate();$('firmTaxPermanent').textContent='統一編號：'+C.FIRMS[document.querySelector('input[name="firm"]:checked').value].taxId;for(const id of ['Client','ClientId','Target','Notes'])$('display'+id).textContent=$('input'+id).value;updateDateDisplay($('inputDate').value);};
 const oldCalc=calculateTotal;calculateTotal=function(){oldCalc();if($('archiveCode'))invalidate();};
 const oldHydrate=hydrateReceiptForm;hydrateReceiptForm=function(d){oldHydrate(d);setExtra(d.extra);invalidate();};
@@ -1851,6 +1861,7 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
 })();
 </script>
 <script src="./map-consult.js"></script>
+<script src="./staff-consult.js"></script>
 <script>
 // R5 案件連動＋雲端收據（Claude 2026-11-17）
 // 1) 「選擇案件」：從背表雲端案件帶入抬頭（買方或賣方）、統編（公司）、案件標的、辦理身分套組；收據記住所屬案件。
@@ -1875,6 +1886,7 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
   let cloud = { id: null, version: null, latest: 0, at: '' }; // 目前收據最後一次看到的雲端狀態
   let signedIn = false, auth = null, db = null, gate = null, fbReady = null;
   let cases = null, cloudMsg = { text: '雲端：檢查登入中…', kind: '' };
+  let staffBinding = null, staffProof = null, staffUid = null;
 
   // ---------- 畫面 ----------
   const css = document.createElement('style');
@@ -2024,6 +2036,7 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
   }
   async function api(path, opt = {}) {
     const headers = { apikey: KEY, Authorization: 'Bearer ' + await token(), Accept: 'application/json', ...(opt.body ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers || {}) };
+    if (staffUid && auth.currentUser?.uid !== staffUid) throw Error('員工身分已改變，請重開此筆詢問。');
     const res = await fetch(SB + '/rest/v1/' + path, { ...opt, headers, cache: 'no-store' });
     const text = await res.text(); let data = null; try { data = text ? JSON.parse(text) : null; } catch (e) {}
     if (!res.ok) { const err = new Error((data && (data.message || data.hint)) || text || ('HTTP ' + res.status)); err.status = res.status; err.code = data && data.code; throw err; }
@@ -2175,6 +2188,8 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
       const found = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=receipt_id,status,test,version,latest_version,revisions,data,updated_by,updated_at');
       const row = Array.isArray(found) && found[0] || null;
       const prior = row?.data?.mapConsultSettlement, proof = opt.consult;
+      if (staffUid && row && row.data?.extra?.mapConsultDraft?.staffUid !== staffUid)
+        throw Error('這張收據已由其他流程或同仁接手，請核對原收據。');
       // A lost acknowledgement can leave the same confirmed revision on the server.
       if (proof && prior && row.status === 'final' && !row.test && prior.rid === proof.rid &&
           prior.verifiedAmountTwd === proof.verifiedAmountTwd && prior.receiptVersion === row.latest_version &&
@@ -2286,11 +2301,11 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
   const wrapFinal = (orig, printing = false) => async function () {
     const id = currentReceiptId;
     let proof;
-    try { proof = consult?.capture(); } catch (e) { alert(e.message); return null; }
+    try { proof = staffProof || consult?.capture(); } catch (e) { alert(e.message); return null; }
     if (!(await versionGuard(id))) return null;
     if (currentReceiptId !== id) return null;
     try {
-      if (proof && JSON.stringify(proof) !== JSON.stringify(consult.capture())) throw Error('收據已變更，請重新核實諮詢款。');
+      if (proof && JSON.stringify(proof) !== JSON.stringify(staffProof || consult.capture())) throw Error('收據已變更，請重新核實諮詢款。');
     } catch (e) { alert(e.message); return null; }
     const consultPrint = Boolean(proof || consult?.extra().mapConsultDraft || (cloud.id === id && cloud.consult));
     const r = printing ? await orig.call(this, consultPrint) : await orig.apply(this, arguments);
@@ -2312,12 +2327,73 @@ if(draftStorageError)window.receiptNotice(draftStorageError);
 
   // 收據的「extra」帶上所屬案件（getExtra／setExtra 會呼叫）
   window.HGCaseLink = {
-    extra: () => ({...(link ? {caseId:link.caseId,caseNo:link.caseNo,caseName:link.caseName} : {}), ...consult?.extra()}),
+    extra: () => ({...(link ? {caseId:link.caseId,caseNo:link.caseNo,caseName:link.caseName} : {}), ...consult?.extra(),
+      ...(staffBinding && staffBinding.receiptId === currentReceiptId && staffBinding.staffUid === auth?.currentUser?.uid ? {mapConsultDraft:staffBinding} : {})}),
     restore: d => { link = d && d.caseId ? { caseId: String(d.caseId), caseNo: trim(d.caseNo), caseName: trim(d.caseName) } : null; consult?.restore(d); render(); }
   };
 
   // ---------- 開頁 ----------
   render();
+  if (document.documentElement.classList.contains('staff-consult-route')) {
+    window.mountStaffConsult?.({
+      login: token, silentCheck,
+      async authorize() {
+        const user = auth?.currentUser;
+        if (!user) throw Error('請重新以員工帳號登入。');
+        const access = await checkAccess(user);
+        if (!trim(access.employee) || auth.currentUser?.uid !== user.uid) throw Error('請以已啟用的同仁帳號登入。');
+        if (staffUid && staffUid !== user.uid) throw Error('員工身分已改變，請重開此筆詢問。');
+        staffUid = user.uid;
+        signedIn = true;
+        setPortalUser({name:trim(access.employee),source:'firebase'}, false);
+        return user.uid;
+      },
+      observe: cb => auth.onAuthStateChanged(user => cb(user?.uid)),
+      api, localDraft: id => getReceiptRecords().find(d => d._receiptId === id),
+      revisions: localRevisions,
+      async issue({id, rid, uid, snapshot, row, localRevision, draft}) {
+        if (auth.currentUser?.uid !== uid) throw Error('登入身分已改變，請重開連結。');
+        link = null;
+        currentReceiptId = id;
+        currentReceiptCreatedMeta = row?.data || null;
+        auditTrail = row?.data?._auditTrail?.slice() || [];
+        cloud = {id, version:row?.version ?? null, latest:row?.latest_version || 0};
+        staffBinding = null;
+        hydrateReceiptForm(snapshot);
+        updatePortalBadge();
+        staffBinding = {rid, receiptId:id, firm:snapshot.firm, client:snapshot.client, caseId:'', staffUid:uid};
+        try {
+          if (draft) {
+            const data = {...collectReceiptDataForAudit(),extra:{...snapshot.extra,...window.HGCaseLink.extra()}};
+            window.validateReceiptDraft(data);
+            persistReceiptRecord(data,'儲存本筆諮詢草稿');
+            await queueSync(id,{base:row?.data?._updatedAt || null});
+          } else {
+            staffProof = {...staffBinding,verifiedAmountTwd:Number(snapshot.extra.received)};
+            if (localRevision) await queueSync(id,{rev:localRevision,consult:staffProof});
+            else if (!await window.freePrepare()) throw Error($('freeMessage').textContent || '收據定稿未完成。');
+          }
+          return cloudMsg.text;
+        } finally {staffBinding = null; staffProof = null;}
+      },
+      async print(rev) {
+        if (auth.currentUser?.uid !== staffUid || rev.snapshot?.extra?.mapConsultDraft?.staffUid !== staffUid) throw Error('請由原承辦核對收據。');
+        currentReceiptId = rev.data.id;
+        currentReceiptCreatedMeta = null; auditTrail = []; link = null;
+        hydrateReceiptForm(rev.snapshot); updatePortalBadge();
+        const d = rev.data;
+        $('archiveReadable').textContent = '收據日期 '+d.date+'｜抬頭 '+d.client+'｜承辦 '+d.operator+'\n收據編號 '+d.id+'｜版本 '+d.version+'｜收款方式 '+d.payment+'\n代辦費收款 '+d.received+' 元（不含代繳規費）';
+        $('archiveCode').textContent = (await ReceiptCore.token(d)).match(/.{1,115}/g).join('\n');
+        $('paper').classList.remove('free-draft');
+        document.getElementById('internalPrint').checked = false;
+        toggleInternalPrint();
+        document.title = receiptFileName(rev.snapshot,'收據',d.version);
+        document.documentElement.classList.add('staff-consult-print');
+        try {autoFitContent(); window.receiptPrintWithTitle();} finally {document.documentElement.classList.remove('staff-consult-print');}
+      }
+    });
+    return;
+  }
   setTimeout(async () => {
     const params = new URLSearchParams(location.search);
     const wantCase = params.get('case'), wantSide = params.get('side'), wantReceipt = params.get('receipt');
