@@ -2268,6 +2268,7 @@ window.HGReceiptGuard = (function () {
     try {
       const found = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=receipt_id,status,test,version,latest_version,revisions,data,updated_by,updated_at');
       const row = Array.isArray(found) && found[0] || null;
+      if (row && row.status === 'void' && !opt.archive) return fail('rejected', '這張收據在雲端已作廢，不能再修改。請另開新收據。');
       const prior = row?.data?.mapConsultSettlement, proof = opt.consult;
       if (staffUid && row && row.data?.extra?.mapConsultDraft?.staffUid !== staffUid)
         throw Error('這張收據已由其他流程或同仁接手，請核對原收據。');
@@ -2363,7 +2364,7 @@ window.HGReceiptGuard = (function () {
       rememberRevisions(id, out[0]);
       return { ok: true, row: out[0] };
     } catch (e) {
-      return isOffline(e) && e.status !== undefined ? fail('offline', '雲端暫時無法存檔（' + e.message + '）。') : e.status === undefined && (e instanceof TypeError || /network/i.test(e.code || '')) ? fail('offline', '連不上公司雲端，請確認網路。') : fail(e.status === 401 ? 'login' : 'rejected', '沒有存檔：' + e.message + (e.code === '23505' ? '（雲端已有同編號收據）' : ''));
+      return isOffline(e) && e.status !== undefined ? fail('offline', '雲端暫時無法存檔（' + e.message + '）。') : e.status === undefined && (e instanceof TypeError || /network/i.test(e.code || '')) ? fail('offline', '連不上公司雲端，請確認網路。') : fail(e.status === 401 && e.code !== '42501' ? 'login' : 'rejected', '沒有存檔：' + e.message + (e.code === '23505' ? '（雲端已有同編號收據）' : ''));
     }
   }
 
