@@ -219,7 +219,7 @@ input.receipt-negative{transition:none!important;border-color:#b91c1c!important;
             <button onclick="resetCase()" class="w-full bg-slate-700 hover:bg-red-600 text-gray-300 hover:text-white py-1.5 rounded text-xs transition border border-slate-600">
                 <span aria-hidden="true"></span> 開啟新案件 (清空)
             </button>
-            <div class="free-top"><button class="free-primary" onclick="freeOpenLedger()">PDF → Excel 核對</button><button class="free-secondary" onclick="freeDemo()">填入測試範例</button><button class="free-secondary" onclick="openReceiptHistory()">存檔紀錄</button></div><p style="font-size:11px;color:#bbd9d7">R6 20261130｜只存公司雲端｜客戶版・內部歸檔版</p><div id="erpSessionCard" class="erp-session-card">
+            <div class="free-top"><button class="free-primary" onclick="freeOpenLedger()">PDF → Excel 核對</button><button class="free-secondary" onclick="freeDemo()">填入測試範例</button><button class="free-secondary" onclick="openReceiptHistory()">存檔紀錄</button></div><p style="font-size:11px;color:#bbd9d7">R7 20261206｜只存公司雲端・收據可連案件｜客戶版・內部歸檔版</p><div id="erpSessionCard" class="erp-session-card">
                 <div class="flex justify-between items-center">
                     <div class="font-bold text-sm"><span aria-hidden="true"></span> ERP 單一登入</div>
                     <span id="erpSessionMode" class="erp-pill">單機模式</span>
@@ -1940,6 +1940,74 @@ window.HGReceiptGuard = (function () {
 /* R6_GUARD_END */
 </script>
 <script>
+/* R7_LINK_BEGIN 收據找案件（Claude 2026-12-06）。純計算：不碰瀏覽器儲存、不連網、不留紀錄。 */
+window.HGReceiptLink = (function () {
+  'use strict';
+  const trim = v => String(v == null ? '' : v).trim();
+  // 全形轉半形、去空白與標點、臺→台，只用來比對
+  const norm = v => trim(v).normalize('NFKC').replace(/臺/g, '台').replace(/[—–]/g, '-').replace(/[\s　.,，、;；:：()（）\[\]【】「」『』"'`~_/\\]/g, '').toLowerCase();
+  const HONOR = /(先生|小姐|女士|太太)$/;
+  // 抬頭拆成人名：「王小明、李小華」「王小明及李小華」「王小明/李小華」
+  // （不用 lookbehind：舊版 Safari 會整段程式無法執行）
+  function clientParts(client) {
+    const out = [];
+    for (const piece of trim(client).normalize('NFKC').split(/[、,，;；/\\\s]+/)) {
+      const sub = piece.split(/[及和與&]/);
+      for (const p of (sub.length > 1 && sub.every(x => norm(x).length >= 2) ? sub : [piece])) out.push(norm(p).replace(HONOR, ''));
+    }
+    return out.filter(p => p.length >= 2);
+  }
+  const memo = new WeakMap();
+  function people(c) {
+    if (memo.has(c)) return memo.get(c);
+    const list = (raw, side) => { let a = []; try { a = JSON.parse(raw || '[]'); } catch (e) { a = []; } return (Array.isArray(a) ? a : []).filter(p => p && trim(p.name) && p.role !== '代理人').map(p => ({ name: norm(p.name).replace(HONOR, ''), side })); };
+    let out = [...list(c && c._buyers_json, 'buyer'), ...list(c && c._sellers_json, 'seller')];
+    if (!out.length) out = trim(c && c['客戶姓名(買/賣方)']).split(/[、,，;；/\s]+/).map(n => ({ name: norm(n).replace(HONOR, ''), side: '' }));
+    out = out.filter(p => p.name.length >= 2);
+    memo.set(c, out); return out;
+  }
+  const nameHit = (part, name) => part === name || (Math.min(part.length, name.length) >= 5 && (part.includes(name) || name.includes(part)));
+  // 地址比對用的「路名＋門牌」與「段＋地號」；城市、行政區、樓層不看
+  function placeKeys(s) {
+    const t = norm(s), keys = new Set();
+    for (const m of t.matchAll(/([^\d市縣區鄉鎮里村]{1,8}?(?:路|街|大道))([一二三四五六七八九十\d]+段)?(\d+巷)?(\d+弄)?(\d+(?:[之-]\d+)?)號/g)) keys.add('r:' + m[1] + (m[2] || '') + (m[3] || '') + (m[4] || '') + '#' + m[5]);
+    for (const m of t.matchAll(/([^\d市縣區鄉鎮里村路街]{1,6}段)(?:[^\d]{1,4}小段)?(\d+(?:-\d+)?)(?![\d巷弄號之-])/g)) keys.add('s:' + m[1] + '#' + m[2]);
+    return keys;
+  }
+  function placeHit(target, c) {
+    const t = norm(target); if (t.length < 4) return false;
+    const fields = [c && c['地址'], c && c['案名'], c && c['地建號']].map(norm).filter(f => f.length >= 4);
+    if (fields.some(f => f === t || (t.length >= 6 && f.includes(t)) || (f.length >= 6 && t.includes(f)))) return true;
+    const tk = placeKeys(target); if (!tk.size) return false;
+    return fields.some(f => [...placeKeys(f)].some(k => tk.has(k)));
+  }
+  const closed = c => !!trim(c && c['結案時間']);
+  const num = s => { const m = String(s || '').match(/(\d+)$/); return m ? Number(m[1]) : 0; };
+  // 回傳最多 limit 件可能的案件：抬頭姓名相符＋標的相符最前，其次只有姓名或只有標的；在辦優先
+  function suggest(cases, client, target, limit) {
+    const parts = clientParts(client), out = [];
+    if (!Array.isArray(cases) || (!parts.length && norm(target).length < 4)) return out;
+    for (const c of cases) {
+      if (!c || typeof c !== 'object' || c._archived) continue;
+      const hits = people(c).filter(p => parts.some(x => nameHit(x, p.name)));
+      const name = hits.length > 0, place = placeHit(target, c);
+      if (!name && !place) continue;
+      const sides = [...new Set(hits.map(h => h.side).filter(Boolean))];
+      out.push({ c, name, place, side: sides.length === 1 ? sides[0] : '', score: (name ? 2 : 0) + (place ? 1 : 0), linkable: !!trim(c._caseId) });
+    }
+    out.sort((a, b) => b.score - a.score || (closed(a.c) ? 1 : 0) - (closed(b.c) ? 1 : 0) || num(b.c['編號']) - num(a.c['編號']));
+    return out.slice(0, limit || 3);
+  }
+  // 列印前要不要問：姓名與標的都相符、而且只有一件、可以連結
+  function strong(cases, client, target) {
+    const all = suggest(cases, client, target, 50).filter(s => s.name && s.place);
+    return all.length === 1 && all[0].linkable ? all[0] : null;
+  }
+  return { norm, clientParts, placeKeys, placeHit, suggest, strong };
+})();
+/* R7_LINK_END */
+</script>
+<script>
 // R5 案件連動＋雲端收據（Claude 2026-11-17）
 // 1) 「選擇案件」：從背表雲端案件帶入抬頭（買方或賣方）、統編（公司）、案件標的、辦理身分套組；收據記住所屬案件。
 // 2) 已登入（與背表、作業台同一組帳號）時，儲存／定稿／作廢會另存一份到雲端 case_receipts，作業台可看每案收據。
@@ -1964,6 +2032,10 @@ window.HGReceiptGuard = (function () {
   let signedIn = false, auth = null, db = null, gate = null, fbReady = null;
   let cases = null, cloudMsg = { text: '雲端：檢查登入中…', kind: '' };
   let staffBinding = null, staffProof = null, staffUid = null;
+  // R7（Claude 2026-12-06）：收據還沒定稿時，依抬頭、標的列出可能的案件，一鍵連結（不清空、不改金額）
+  const L = window.HGReceiptLink;
+  let sugg = [], casesAt = 0, loadingCases = null, suggTimer = 0;
+  const asked = new Set();
 
   // ---------- 畫面 ----------
   const css = document.createElement('style');
@@ -1982,6 +2054,9 @@ window.HGReceiptGuard = (function () {
   #hgCaseLink button.pri,.hgl-dlg button.pri{background:#0f766e;border-color:#0f766e;color:#fff}
   #hgCaseLink .info{font-weight:700;line-height:1.5}
   #hgCaseLink .cloud{margin-top:6px;font-size:12px;line-height:1.5;color:#475569}
+  #hgCaseLink .sg-t{margin-top:8px;font-size:12px;color:#475569}
+  #hgCaseLink .sg{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px dashed #94a3b8;border-radius:6px;padding:6px 8px;margin-top:6px}
+  #hgCaseLink .sg span{min-width:0;overflow-wrap:anywhere}#hgCaseLink .sg small{display:block;color:#64748b;font-size:11.5px;font-weight:400}#hgCaseLink .sg small.warn{color:#92400e}
   #hgCaseLink .cloud.ok{color:#166534}#hgCaseLink .cloud.warn{color:#92400e}#hgCaseLink .cloud.err{color:#b91c1c;font-weight:700}
   .hgl-dlg{border:0;border-radius:12px;padding:0;width:min(760px,96vw);max-height:90vh;box-shadow:0 20px 50px rgba(0,0,0,.35);user-select:text;-webkit-user-select:text}
   .hgl-dlg::backdrop{background:rgba(15,23,42,.55)}
@@ -2007,7 +2082,7 @@ window.HGReceiptGuard = (function () {
 
   const box = document.createElement('section');
   box.id = 'hgCaseLink'; box.className = 'no-print'; box.setAttribute('data-testid', 'case-link');
-  box.innerHTML = '<h3>連動案件（背表）</h3><div class="info" id="hglInfo"></div><div class="row" id="hglBtns"></div><div class="cloud" id="hglCloud" role="status"></div>';
+  box.innerHTML = '<h3>連動案件（背表）</h3><div class="info" id="hglInfo"></div><div class="row" id="hglBtns"></div><div id="hglSugg" data-testid="case-suggest"></div><div class="cloud" id="hglCloud" role="status"></div>';
   $('freeFormArea').before(box);
   const consult = window.createMapConsult?.(box, () => ({
     signedIn, receiptId:currentReceiptId, caseId:link?.caseId || '',
@@ -2039,7 +2114,27 @@ window.HGReceiptGuard = (function () {
     let text = cloudMsg.text, kind = cloudMsg.kind;
     if (signedIn && cloud.id && cloud.id !== currentReceiptId) { text = '雲端：這張收據還沒存檔。'; kind = ''; }
     cl.textContent = text; cl.className = 'cloud ' + kind;
+    drawSugg();
     consult?.render();
+  }
+  function lockedNow() {
+    return currentReceiptCreatedMeta?._status === 'archived' || (cloud.id === currentReceiptId && cloud.latest > 0) ||
+      localRevisions(currentReceiptId).length > 0 || getReceiptRecords().some(r => r._receiptId === currentReceiptId && r._status === 'archived');
+  }
+  function consultOn() {
+    let ex = {}; try { ex = consult?.extra?.() || {}; } catch (e) { ex = {}; }
+    return Object.keys(ex).length > 0 || !!(staffBinding && staffBinding.receiptId === currentReceiptId) || !!(cloud.id === currentReceiptId && cloud.consult);
+  }
+  function canSuggest() { return !!L && signedIn && !lockedNow() && !consultOn(); }
+  function drawSugg() {
+    const sg = $('hglSugg'); if (!sg) return;
+    let list = [];
+    try { list = !link && canSuggest() && cases ? L.suggest(cases, $('inputClient').value, $('inputTarget').value, 3) : []; } catch (e) { list = []; }
+    sugg = list;
+    const why = s => [s.name ? (s.side === 'buyer' ? '買方姓名相符' : s.side === 'seller' ? '賣方姓名相符' : '姓名相符') : '', s.place ? '標的相符' : '', trim(s.c['結案時間']) ? '已結案' : ''].filter(Boolean).join('・');
+    sg.innerHTML = !list.length ? '' : '<div class="sg-t">可能是這件（比對背表的抬頭、標的；連結只多記所屬案件，不改收據內容）：</div>' + list.map((s, i) =>
+      '<div class="sg"><span><b>' + esc(trim(s.c['編號']) || '（未編號）') + '</b>　' + esc(caseName(s.c) || '（未填案名）') + '<small>' + esc(why(s)) + '</small></span>'
+      + (s.linkable ? '<button type="button" data-sugg="' + i + '" data-testid="case-suggest-link">連到這件</button>' : '<small class="warn">這件還沒有系統編號，暫時不能連</small>') + '</div>').join('');
   }
 
   // ---------- 登入（與背表、作業台同一組帳號） ----------
@@ -2105,7 +2200,7 @@ window.HGReceiptGuard = (function () {
     if (!gate) gate = ensureLogin().catch(e => { gate = null; throw e; });
     await gate;
     if (!auth.currentUser) { gate = ensureLogin(); await gate; }
-    if (!signedIn) { signedIn = true; setCloud('雲端：已登入。按「儲存到公司雲端」或列印定稿，都會存到雲端。', 'ok'); setTimeout(() => scanLegacy(), 0); }
+    if (!signedIn) { signedIn = true; setCloud('雲端：已登入。按「儲存到公司雲端」或列印定稿，都會存到雲端。', 'ok'); setTimeout(() => scanLegacy(), 0); setTimeout(kickSugg, 0); }
     return auth.currentUser.getIdToken();
   }
   async function silentCheck() {
@@ -2128,6 +2223,7 @@ window.HGReceiptGuard = (function () {
     const num = s => { const m = String(s || '').match(/(\d+)$/); return m ? Number(m[1]) : 0; };
     cases = rows[0].payload.filter(c => c && typeof c === 'object' && !Array.isArray(c) && !c._archived)
       .sort((a, b) => (trim(a['結案時間']) ? 1 : 0) - (trim(b['結案時間']) ? 1 : 0) || num(b['編號']) - num(a['編號']));
+    casesAt = Date.now();
     return cases;
   }
   function parties(c, side) {
@@ -2149,6 +2245,38 @@ window.HGReceiptGuard = (function () {
     ['inputClient', 'inputClientId', 'inputTarget'].forEach(id => $(id).dispatchEvent(new Event('input', { bubbles: true })));
     updateView(); calculateTotal();
   }
+  function linkOnly(c) {
+    if (!c || !trim(c._caseId)) { alert('這件案件還沒有系統編號，暫時不能連。'); return false; }
+    if (lockedNow()) { alert('這張收據已定稿或作廢，不能再改所屬案件。'); return false; }
+    if (consultOn()) { alert('這張是地圖諮詢收據，請照原本的流程。'); return false; }
+    setLink(c);
+    markChanged();
+    window.receiptNotice('已連到案件「' + (link.caseNo || '') + ' ' + link.caseName + '」。抬頭、金額都沒有改，請照常儲存或列印。');
+    return true;
+  }
+  function markChanged() { try { box.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {} drawBar(); }
+  async function refreshSugg() {
+    if (link || !canSuggest()) { drawSugg(); return; }
+    if (trim($('inputClient').value).length < 2 && trim($('inputTarget').value).length < 4) { drawSugg(); return; }
+    if (!cases || Date.now() - casesAt > 600000) {
+      if (!loadingCases) loadingCases = loadCases(true).catch(() => null).finally(() => { loadingCases = null; });
+      await loadingCases;
+    }
+    drawSugg();
+  }
+  function kickSugg() { clearTimeout(suggTimer); suggTimer = setTimeout(() => { refreshSugg().catch(() => {}); }, 400); }
+  // 列印／定稿前：只有一件姓名、標的都相符時才問，同一張只問一次；不另外連網，最多等 3 秒正在讀的案件
+  async function askLink(id) {
+    try {
+      if (link || !canSuggest() || asked.has(id)) return;
+      if (loadingCases) await Promise.race([loadingCases, new Promise(r => setTimeout(r, 3000))]);
+      const s = cases ? L.strong(cases, $('inputClient').value, $('inputTarget').value) : null;
+      if (!s || currentReceiptId !== id) return;
+      asked.add(id);
+      if (confirm('這張收據的抬頭與標的，和背表案件「' + (trim(s.c['編號']) || '') + ' ' + caseName(s.c) + '」相符。\n要把收據連到這件案件嗎？只多記所屬案件，抬頭與金額不變。\n\n按「確定」連上再繼續；按「取消」不連，直接繼續。')) linkOnly(s.c);
+    } catch (e) {}
+  }
+  ['inputClient', 'inputTarget'].forEach(k => { const el = $(k); if (el) el.addEventListener('input', kickSugg); });
   function applyCase(c, side) {
     if (!c._caseId) { alert('這件案件還沒有系統編號。請先到「地政士作業台」開啟此案、按「產生案件編號」，再回來帶入。'); return false; }
     if (!window.confirmReceiptReplace()) return false;
@@ -2178,7 +2306,7 @@ window.HGReceiptGuard = (function () {
       d.innerHTML = html + '<p class="muted" style="color:#92400e">這件案件還沒有系統編號，無法連結收據。請先到「地政士作業台」開啟此案、按「產生案件編號」。</p>';
       return;
     }
-    html += '<div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="pri" data-apply="buyer">開新收據：買方</button><button type="button" class="pri" data-apply="seller">開新收據：賣方</button><button type="button" data-apply="other">開新收據：其他</button></div>'
+    html += '<div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="pri" data-apply="buyer">開新收據：買方</button><button type="button" class="pri" data-apply="seller">開新收據：賣方</button><button type="button" data-apply="other">開新收據：其他</button>' + (!lockedNow() && !consultOn() && trim($('inputClient').value) ? '<button type="button" data-apply="link" data-testid="case-link-only">連到目前這張（內容不變）</button>' : '') + '</div>'
       + '<div id="hglRcpts" class="muted">讀取此案雲端收據中…</div>';
     d.innerHTML = html;
     try {
@@ -2199,12 +2327,15 @@ window.HGReceiptGuard = (function () {
     if (t.dataset.act === 'close') return dlg.close();
     if (t.dataset.scope) { scope = t.dataset.scope; dlg.querySelectorAll('[data-scope]').forEach(b => b.classList.toggle('on', b === t)); $('hglList').innerHTML = listHtml(); return; }
     if (t.tagName === 'LI' && t.dataset.idx) return showDetail(cases[Number(t.dataset.idx)]);
+    if (t.dataset.apply === 'link' && picked) { if (linkOnly(picked)) dlg.close(); return; }
     if (t.dataset.apply && picked) { if (applyCase(picked, t.dataset.apply)) dlg.close(); return; }
     if (t.dataset.open) { dlg.close(); await openCloud(t.dataset.open); }
   });
   $('hglQ').addEventListener('input', () => { $('hglList').innerHTML = listHtml(); });
 
   box.addEventListener('click', async ev => {
+    const sb = ev.target.closest('button[data-sugg]');
+    if (sb) { const s = sugg[Number(sb.dataset.sugg)]; if (s) linkOnly(s.c); return; }
     const act = ev.target.closest('button') && ev.target.closest('button').dataset.act; if (!act) return;
     if (act === 'pick') return openPicker();
     if (act === 'login') { try { await token(); } catch (e) { setCloud('雲端：' + e.message, 'warn'); } return; }
@@ -2371,6 +2502,7 @@ window.HGReceiptGuard = (function () {
   // 定稿（列印／建立輸出快照）：先取得雲端的版本與申報狀態，再建立版本，存到雲端成功才列印
   const wrapFinal = (orig, printing = false) => async function () {
     const id = currentReceiptId;
+    await askLink(id);
     let proof;
     try { proof = staffProof || consult?.capture(); } catch (e) { alert(e.message); return null; }
     if (!(await prepareCloud(id))) return null;
@@ -2411,7 +2543,7 @@ window.HGReceiptGuard = (function () {
   window.HGCaseLink = {
     extra: () => ({...(link ? {caseId:link.caseId,caseNo:link.caseNo,caseName:link.caseName} : {}), ...consult?.extra(),
       ...(staffBinding && staffBinding.receiptId === currentReceiptId && staffBinding.staffUid === auth?.currentUser?.uid ? {mapConsultDraft:staffBinding} : {})}),
-    restore: d => { link = d && d.caseId ? { caseId: String(d.caseId), caseNo: trim(d.caseNo), caseName: trim(d.caseName) } : null; consult?.restore(d); render(); drawBar(); }
+    restore: d => { link = d && d.caseId ? { caseId: String(d.caseId), caseNo: trim(d.caseNo), caseName: trim(d.caseName) } : null; consult?.restore(d); render(); drawBar(); kickSugg(); }
   };
 
   // ---------- R6 只存公司雲端（不把收據與帳冊留在電腦） ----------
