@@ -202,6 +202,118 @@ input.receipt-negative{transition:none!important;border-color:#b91c1c!important;
 </style>
 </head>
 <body class="flex flex-col md:flex-row h-screen" onclick="closeAllLists(event)">
+<!-- ERP_AUTH_FINANCE_V1 -->
+<style>
+html:not([data-finance-open]) body > :not(#financeLock){ display:none!important }
+html body div#financeLock,html.staff-consult-route body div#financeLock{position:fixed;inset:0;z-index:2147483647;background:#f1f5f9;color:#142b40;display:grid!important;place-items:center;padding:22px;font:16px/1.7 system-ui,sans-serif;overflow:auto}
+#financeLock article{max-width:410px;background:white;border:1px solid #d5e1e8;border-radius:18px;padding:30px;box-shadow:0 12px 40px #18314912}
+#financeLock small{color:#426078;font-weight:600}#financeLock h2{font-size:23px;margin:14px 0 8px;font-weight:700}
+#financeLock p{margin:0 0 20px;color:#455a6b}#financeLock a,#financeLock button{display:inline-block;padding:9px 14px;border-radius:8px;line-height:1.5;background:#123854;color:white;text-decoration:none;cursor:pointer;margin:3px;font:inherit}
+#financeLock button{background:#eef3f7;color:#203c51;border:1px solid #cedae3}
+html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finance-open] body div#financeLock,html body #financeLock [hidden]{display:none!important}
+@media print { html:not([data-finance-open]) body {display:none!important} }
+</style>
+<div id="financeLock" role="status" aria-live="polite"><article>
+<small>宏國地政｜易丞地政 · ERP</small>
+<h2 id="financeTitle">正在確認 ERP 登入</h2>
+<p id="financeNote">驗證通過後會自動開啟。請保持網路連線。</p>
+<a href="/mainmanagement/" target="_top">前往 ERP 登入</a><button type="button" id="financeAgain" hidden>重新確認</button>
+<noscript>請啟用 JavaScript 後重新開啟 ERP。</noscript></article></div>
+<script>
+(() => {
+  'use strict';
+  const portalConfig = {"apiKey":"AIzaSyCSOS-36oQ6hTyhtD2vrez3QGvPdvwMOIw","authDomain":"mainmanagement-1f3d2.firebaseapp.com","databaseURL":"https://mainmanagement-1f3d2-default-rtdb.firebaseio.com","projectId":"mainmanagement-1f3d2","appId":"1:916729301354:web:11d81d965c2127b0a17d13"};
+  const sharedConfig = {"apiKey":"AIzaSyCcSH0HQutt6rYcFWjCKOpTSWkBDeinyvw","authDomain":"homego-system.firebaseapp.com","databaseURL":"https://homego-system-default-rtdb.firebaseio.com","projectId":"homego-system","storageBucket":"homego-system.firebasestorage.app","messagingSenderId":"679007509034","appId":"1:679007509034:web:df50010c5ab8cd7f964153"};
+  const roles = {"CEO":"執行長","MANAGER":"主管","SENIOR":"地政士/資深助理","ACCOUNTING":"會計","OPS":"一般助理","STAFF":"一般人員"};
+  const root = document.documentElement;
+  const el = id => document.getElementById(id);
+  const again = el('financeAgain');
+  let allowed = false, stopped = false, launched = false, main, shared, a, b, identity;
+  const current = () => !stopped && !!a && !!b && main.auth().currentUser?.uid === a.uid && shared.auth().currentUser?.uid === b.uid;
+  function stop(title, note) {
+    if (stopped) return;
+    stopped = true; allowed = false;
+    root.removeAttribute('data-finance-open');
+    el('financeTitle').textContent = title || '請先登入 ERP';
+    el('financeNote').textContent = note || '請用公司帳號登入 ERP，再從選單開啟本系統。';
+    again.hidden = false;
+    if (launched) {
+      const lock = el('financeLock');
+      document.body.replaceChildren(lock);
+      document.title = '請重新登入 ERP';
+    }
+  }
+  const failed = () => stop('暫時無法確認登入','請檢查網路後按「重新確認」，或回到 ERP 重新登入。');
+  const disconnected = () => stop('請從 ERP 重新連接子系統','請在 ERP 首頁按「重新連接子系統」，以同一帳號連接後再開啟。');
+  const denied = () => stop('無法開啟系統','請確認目前登入的公司帳號已啟用，並且仍有使用權限。');
+  again.onclick = () => location.reload();
+  const timeout = setTimeout(failed, 25000);
+  function addScript(src) {
+    return new Promise((resolve,reject) => {
+      const tag = document.createElement('script');
+      tag.src = src; tag.onload = resolve; tag.onerror = () => reject(new Error('script'));
+      document.head.appendChild(tag);
+    });
+  }
+  const first = auth => new Promise((resolve,reject) => {
+    const off = auth.onAuthStateChanged(user => { off(); resolve(user); },reject);
+  });
+  async function unlock() {
+    if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return failed();
+    if (self !== top) {
+      try { if (top.location.origin !== location.origin) return denied(); } catch { return denied(); }
+    }
+    const cdn = 'https://www.gstatic.com/firebasejs/9.22.0/firebase-';
+    await addScript(cdn+'app-compat.js');
+    await Promise.all([addScript(cdn+'auth-compat.js'),addScript(cdn+'database-compat.js')]);
+    main = firebase.initializeApp(portalConfig);
+    shared = firebase.initializeApp(sharedConfig,'hg-shared');
+    [a,b] = await Promise.all([first(main.auth()),first(shared.auth())]);
+    if (!a) return stop();
+    if (!b || !a.email || !b.email || a.email.toLowerCase() !== b.email.toLowerCase()) return disconnected();
+    if (!current()) return stop();
+    const portal = main.database().ref('access/'+a.uid);
+    const module = shared.database().ref('access/'+b.uid);
+    const [p,s] = await Promise.all([portal.get(),module.get()]);
+    const member = p.val(), employee = String(member?.employee||'').trim();
+    if (member?.active !== true || !member.account || !employee || /[.#$\[\]\/]/.test(employee) || s.val()?.active !== true) return denied();
+    const profile = main.database().ref('employees/'+employee);
+    const person = (await profile.get()).val();
+    if (!current() || person?.isActive !== true || (person.name && person.name !== employee)) return denied();
+    const code = person.roleCode || 'STAFF';
+    identity = Object.freeze({name:employee, roleCode:code, role:roles[code]||'同仁', source:'verified-erp', isManager:['MANAGER','CEO'].includes(code), canReview:['CEO','MANAGER','SENIOR'].includes(code)});
+    for (const app of [main,shared]) app.auth().onAuthStateChanged(() => { if (!current()) stop(); },failed);
+    portal.on('value',snap=>{const v=snap.val(); if(v?.active!==true||v.account!==member.account||v.employee!==member.employee) denied();},denied);
+    module.on('value',snap=>{if(snap.val()?.active!==true) denied();},denied);
+    profile.on('value',snap=>{const v=snap.val(); if(v?.isActive!==true||(v.roleCode||'STAFF')!==code||(v.name&&v.name!==employee)) denied();},denied);
+    const ready = await dom;
+    if (!current()) return;
+    const template = el('financeContent');
+    if (!template || !ready) return failed();
+    const scripts = Array.from(template.content.querySelectorAll('script'));
+    for (const tag of scripts) tag.remove();
+    Object.defineProperty(window,'hgFinance',{value:Object.freeze({
+      identity,
+      check(user) { if (!allowed || !current() || user?.uid!==b.uid) throw Error('請回 ERP 重新登入。'); }
+    })});
+    clearTimeout(timeout);
+    launched = allowed = true;
+    template.replaceWith(template.content);
+    root.setAttribute('data-finance-open','');
+    for (const tag of scripts) {
+      if (!current()) return stop();
+      if (tag.hasAttribute('src')) await addScript(tag.src);
+      else {const fresh=document.createElement('script'); fresh.textContent=tag.textContent;document.body.appendChild(fresh);}
+    }
+  }
+  addEventListener('beforeunload',e=>{if(stopped) e.stopImmediatePropagation();},true);
+  addEventListener('pagehide',()=>root.removeAttribute('data-finance-open'));
+  addEventListener('pageshow',e=>{if(e.persisted) location.reload();});
+  const dom = new Promise(resolve=>document.addEventListener('DOMContentLoaded',()=>resolve(true),{once:true}));
+  unlock().catch(failed);
+})();
+</script>
+<template id="financeContent">
 
     <div class="w-full md:w-[400px] bg-white border-r border-gray-300 flex flex-col z-20 shadow-2xl no-print h-full">
         <div class="p-4 bg-slate-800 text-white shrink-0">
@@ -572,7 +684,7 @@ input.receipt-negative{transition:none!important;border-color:#b91c1c!important;
     }
 
     function setPortalUser(user, shouldPersist = true) {
-        const normalized = normalizePortalPayload(user);
+        const normalized = normalizePortalPayload(window.hgFinance.identity);
         if (!normalized) return false;
         portalUser = normalized;
         if (shouldPersist) {
@@ -620,10 +732,10 @@ input.receipt-negative{transition:none!important;border-color:#b91c1c!important;
     }
 
     function initPortalBinding() {
-        setPortalUser(getUrlSession() || getStoredSession(), false);
+        setPortalUser(window.hgFinance.identity, false);
 
         window.addEventListener('message', (event) => {
-            if (event.source === window || (event.source !== window.parent && event.source !== window.opener)) return;
+            if (event.origin !== location.origin || event.source === window || (event.source !== window.parent && event.source !== window.opener)) return;
             const data = event.data || {};
             if (data.type === 'HG_ERP_SESSION' || data.type === 'PORTAL_USER' || data.erpSession) {
                 setPortalUser(data.session || data.payload || data.user || data.erpSession, false);
@@ -2155,6 +2267,7 @@ window.HGReceiptLink = (function () {
     const snap = await db.ref('access/' + user.uid).get(), a = snap.exists() ? snap.val() : null;
     if (!a || a.active !== true) throw new Error('此帳號目前沒有使用權限，請聯絡楊翊晟。');
     window.hgCaseAccess = a;
+    window.hgFinance.check(user);
     if (!portalUser && trim(a.employee)) { try { setPortalUser({ name: trim(a.employee), source: 'firebase' }, false); } catch (e) {} }
     return a;
   }
@@ -2201,6 +2314,7 @@ window.HGReceiptLink = (function () {
     await gate;
     if (!auth.currentUser) { gate = ensureLogin(); await gate; }
     if (!signedIn) { signedIn = true; setCloud('雲端：已登入。按「儲存到公司雲端」或列印定稿，都會存到雲端。', 'ok'); setTimeout(() => scanLegacy(), 0); setTimeout(kickSugg, 0); }
+    window.hgFinance.check(auth.currentUser);
     return auth.currentUser.getIdToken();
   }
   async function silentCheck() {
@@ -2857,9 +2971,11 @@ window.HGReceiptLink = (function () {
     if (!scan.file) scan.src = parseLegacy(scan.draftsRaw, scan.ledgerRaw);
     try { scan.items = await planLegacy(scan.src); }
     catch (e) { left = { scan, items: [], error: '連不上雲端，無法核對；這台的舊資料先保留不動。（' + e.message + '）' }; drawBar(); return; }
+    const keepOriginals = !scan.file && readRaw(retainKey) === await inputHash(scan);
+    review=null;
     const done = scan.items.filter(i => i.plan === 'clear' || i.plan === 'test'), rest = scan.items.filter(i => !done.includes(i));
-    if (!scan.file && done.length && !pruneLegacy(scan, new Set(rest.map(i => i.key)))) { if (!again) return scanLegacy(true); }
-    if (!scan.file && !scan.items.length) pruneLegacy(scan, new Set());
+    if (!scan.file && !keepOriginals && done.length && !pruneLegacy(scan, new Set(rest.map(i => i.key)))) { if (!again) return scanLegacy(true); }
+    if (!scan.file && !keepOriginals && !scan.items.length) pruneLegacy(scan, new Set());
     left = rest.length || scan.src.broken.length ? { scan, items: rest, cleared: done.length } : null;
     if (!left && fileSource) { fileSource = null; leftMsg = '備份檔的內容都已在公司雲端。'; }
     drawBar();
@@ -2873,6 +2989,118 @@ window.HGReceiptLink = (function () {
   function fromSnapshot(r) {
     const d = clone(r.snapshot); delete d.receiptId;
     return { ...d, _receiptId: r.data.id, _status: 'active', _createdBy: r.data.operator, _createdAt: r.createdAt, _updatedBy: r.data.operator, _updatedAt: r.createdAt, _lastAction: '列印定稿', _auditTrail: [{ time: r.createdAt, action: '列印定稿 第 ' + r.data.version + ' 版', operatorName: r.data.operator, operatorRole: '', operatorId: '', note: '由這台電腦補存' }] };
+  }
+  // 舊版收據補存。每個編號只新增一列，草稿作為可編輯內容，定稿完整保留於 revisions。
+  // 保留原件，第一次只比對；再次操作時重查雲端且只允許 INSERT。已存在的列永不更新。
+  const retainKey = 'HG_RECEIPT_RETAIN_SHA256_V1';
+  const inputHash = scan => ReceiptCore.sha(JSON.stringify([scan.draftsRaw,scan.ledgerRaw]));
+  let review = null;
+  const canReview = obj => !!obj && !obj.scan.file && !obj.error && obj.items.length > 0 &&
+    !obj.scan.src.broken.length && obj.items.every(i => ['draft','rev'].includes(i.kind) && i.plan === 'upload');
+  const normField = v => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[\s，,。·、－-]/g,'');
+  const equalField = (a,b) => !!normField(a) && normField(a) === normField(b);
+  function resembles(a,b) {
+    const ca=a.extra||{},cb=b.extra||{};
+    const client=equalField(a.client,b.client)||equalField(a.clientId,b.clientId);
+    const target=equalField(a.target,b.target)||equalField(ca.caseId,cb.caseId)||equalField(ca.caseNo,cb.caseNo);
+    const day=equalField(a.date,b.date);
+    const money=[['_totalAmount',a,b],['received',ca,cb]].some(([k,x,y])=>Number(x[k])>0 && Number(x[k])===Number(y[k]));
+    const items = d => [d.serviceItems,d.taxItems].map(xs => (Array.isArray(xs)?xs:[]).filter(i=>Number(i.price)).map(i=>[normField(i.name),Number(i.price)]).sort());
+    const parts=items(a);
+    const fees=parts.some(q=>q.length) && G.canon(parts)===G.canon(items(b));
+    return G.same(a,b) || (client && (day || (target && (money || fees)) || (fees && money))) || (target && day && (fees || money));
+  }
+  function possibleCopies(groups, rows) {
+    const local=[], existing=[];
+    for (const row of rows) {
+      if (!row?.receipt_id || !row.data || !Array.isArray(row.revisions)) throw Error('雲端資料不完整');
+      existing.push({id:row.receipt_id,d:row.data});
+      for (const rev of row.revisions) {
+        const opened=G.openRevision(rev);
+        if (rev.doc && !opened) throw Error('雲端版本無法核對');
+        existing.push({id:row.receipt_id,d:opened?.snapshot || {client:rev.client,date:rev.date,extra:{received:rev.received}}});
+      }
+    }
+    for (const [id,list] of groups) for (const i of list) local.push({id,d:i.kind==='draft'?i.local:i.local.snapshot});
+    const hits=new Set(), names=new Set();
+    for (const x of local) for (const y of existing.concat(local)) {
+      if (x.id===y.id) continue;
+      if (equalField(x.d.client,y.d.client)) names.add(y.id);
+      if (resembles(x.d,y.d)) hits.add([x.id,y.id].sort().join('|'));
+    }
+    return {hits:hits.size,names:names.size};
+  }
+  async function inspectLocal(obj) {
+    if (!canReview(obj) || obj !== left || obj.scan.draftsRaw !== readRaw(LEGACY_DRAFTS) ||
+        obj.scan.ledgerRaw !== readRaw(LEGACY_LEDGER)) throw Error('請重新核對');
+    const keys=new Set(), groups=new Map();
+    for (const i of obj.items) {
+      if (keys.has(i.key) || !/^[A-Za-z0-9-]{10,80}$/.test(i.id) || /^TEST-/i.test(i.id)) throw Error('本機編號或版次不符');
+      keys.add(i.key);
+      const d=i.kind==='draft'?i.local:i.local.snapshot;
+      window.validateReceiptDraft(d);
+      if (!trim(d.client) || !d.date || d.extra?.test || d.mapConsultSettlement || d._status==='archived') throw Error('請核對收據');
+      if (i.kind==='rev') {
+        const v=i.local.data;
+        ReceiptCore.valid(v);
+        if (v.test || d.receiptId!==i.id || d.client!==v.client || d.firm!==v.firm || d.date!==v.date ||
+            await ReceiptCore.sha(JSON.stringify(d))!==v.digest) throw Error('定稿內容與指紋不符');
+      }
+      groups.set(i.id,[...(groups.get(i.id)||[]),i]);
+    }
+    const rows=await allReceipts();
+    if (rows.some(r=>groups.has(r.receipt_id)) || new Set(rows.map(r=>r.receipt_id)).size!==rows.length) throw Error('雲端編號已存在');
+    const possible=possibleCopies(groups,rows), by=operatorName(), bodies=[];
+    for (const [id,list] of groups) {
+      const revs=list.filter(i=>i.kind==='rev').map(i=>i.local).sort((a,b)=>a.data.version-b.data.version);
+      const draft=list.find(i=>i.kind==='draft')?.local;
+      const data=draft?clone(draft):fromSnapshot(revs[revs.length-1]);
+      if (revs.some(r=>r.data.firm!==data.firm) || new Set(revs.map(r=>r.data.version)).size!==revs.length) throw Error('事務所或版本重複');
+      const merged=G.mergeRevisions([],revs);
+      if (merged.conflict || merged.list.length!==revs.length) throw Error('版次不一致');
+      bodies.push({receipt_id:id,created_by:trim(data._createdBy).slice(0,60)||by,...bodyOf(id,data,merged.list,by)});
+    }
+    const mark=await inputHash(obj.scan);
+    const signature=await ReceiptCore.sha(G.canon([mark,bodies,rows.map(r=>[r.receipt_id,r.version,r.updated_at])]));
+    const versions=obj.items.filter(i=>i.kind==='rev').length;
+    const msg='本機 '+obj.items.length+' 項，共 '+bodies.length+' 張收據、'+versions+' 份定稿。已比對雲端 '+rows.length+' 張及其版本，同抬頭另有 '+possible.names+' 張，疑似重複 '+possible.hits+' 組。';
+    return {mark,signature,bodies,versions,msg,blocked:possible.hits>0};
+  }
+  async function checkStored(bodies) {
+    const result=await fetchRows(bodies.map(b=>b.receipt_id));
+    for (const b of bodies) {
+      const row=result.get(b.receipt_id);
+      if (!row || row.status!==b.status || row.latest_version!==b.latest_version || row.firm!==b.firm ||
+          G.canon(row.data)!==G.canon(b.data) || G.canon(row.revisions)!==G.canon(b.revisions)) throw Error('讀回不符');
+      for (const rev of row.revisions) {
+        const r=G.openRevision(rev);
+        if (!r || r.data.id!==b.receipt_id || await ReceiptCore.sha(JSON.stringify(r.snapshot))!==rev.digest) throw Error('指紋不符');
+      }
+    }
+  }
+  async function reviewLocal(save) {
+    if (leftBusy) return;
+    const obj=left, prior=review;
+    review=null; leftBusy=true; leftMsg=''; drawBar();
+    let sent=false;
+    try {
+      const report=await inspectLocal(obj);
+      if (report.blocked) { leftMsg=report.msg+' 暫停補存，保留本機原件。'; return; }
+      if (!save || prior?.signature!==report.signature || prior.obj!==obj) {
+        review={signature:report.signature,obj};
+        leftMsg=report.msg+' 僅完成核對，尚未寫入。'; return;
+      }
+      if (obj!==left || readRaw(LEGACY_DRAFTS)!==obj.scan.draftsRaw || readRaw(LEGACY_LEDGER)!==obj.scan.ledgerRaw) throw Error('原件已改變');
+      localStorage.setItem(retainKey,report.mark);
+      if (readRaw(retainKey)!==report.mark) throw Error('無法保留原件');
+      sent=true;
+      await api('case_receipts?select=receipt_id',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify(report.bodies)});
+      await checkStored(report.bodies);
+      leftMsg='已新增 '+report.bodies.length+' 張收據。'+obj.items.length+' 項內容及 '+report.versions+' 份定稿指紋均已讀回核對，本機原件已保留。';
+      await scanLegacy();
+    } catch (err) {
+      leftMsg=sent?'尚未確認補存結果，請重新核對。原件保留，不會覆寫雲端。':'未寫入。請重新核對本機編號、版本、內容和雲端連線。';
+    } finally { leftBusy=false; drawBar(); }
   }
   async function uploadReceipt(id, items) {
     const row = (await fetchRows([id])).get(id), by = operatorName();
@@ -2928,7 +3156,8 @@ window.HGReceiptLink = (function () {
       const from = left.scan.file ? '備份檔裡' : '這台電腦裡，舊版收據系統留下的';
       let h = '<section data-testid="r6-left"><p><b>' + from + '資料' + (left.error ? '' : '，有 ' + left.items.length + ' 筆要處理') + '</b></p>';
       if (left.error) h += '<p>' + esc(left.error) + '</p><div class="acts"><button data-r6="rescan">再核對一次</button></div>';
-      if (up.length) h += '<p>雲端沒有的 ' + up.length + ' 筆：' + Object.entries(up.reduce((a, i) => (a[KIND[i.kind]] = (a[KIND[i.kind]] || 0) + 1, a), {})).map(([k, n]) => k + ' ' + n).join('、') + '</p><div class="acts"><button class="main" data-r6="upload"' + (leftBusy ? ' disabled' : '') + '>' + (leftBusy ? '處理中…' : left.scan.file ? '全部存到公司雲端' : '存到公司雲端，再從這台清除') + '</button><button data-r6="list">' + (left.open ? '收起清單' : '看清單') + '</button><button data-r6="save-left">先下載一份</button></div>';
+      if (up.length && !left.scan.file && (hard.length || left.scan.src?.broken?.length)) h += '<p>有待核對項目，先保留全部原件，不執行部分補存。</p>';
+      else if (up.length) h += '<p>雲端沒有的 ' + up.length + ' 筆：' + Object.entries(up.reduce((a, i) => (a[KIND[i.kind]] = (a[KIND[i.kind]] || 0) + 1, a), {})).map(([k, n]) => k + ' ' + n).join('、') + '</p><div class="acts">' + (canReview(left) ? '<button class="main" data-r6="'+(review?.obj===left?'safe-save':'safe-check')+'"'+(leftBusy?' disabled':'')+'>'+(leftBusy?'正在核對…':review?.obj===left?'確認補存，保留本機原件':'比對雲端與全部版本')+'</button>' : '<button class="main" data-r6="upload"' + (leftBusy ? ' disabled' : '') + '>' + (leftBusy ? '處理中…' : left.scan.file ? '全部存到公司雲端' : '存到公司雲端，再從這台清除') + '</button>') + '<button data-r6="list">' + (left.open ? '收起清單' : '看清單') + '</button><button data-r6="save-left">先下載一份</button></div>';
       if (left.open && up.length) h += '<ul>' + up.slice(0, 200).map(i => '<li>' + KIND[i.kind] + '：' + esc(titleOf(i)) + '（' + PLAN[i.plan] + '）</li>').join('') + '</ul>';
       if (hard.length) h += '<p style="margin-top:6px">需要你決定的 ' + hard.length + ' 筆：</p><ul>' + hard.slice(0, 100).map(i => '<li>' + KIND[i.kind] + '：' + esc(titleOf(i)) + '（' + PLAN[i.plan] + '）'
         + '<div class="acts">' + (i.plan === 'choose' ? '<button data-r6="use-local" data-key="' + esc(i.key) + '">用這台的</button>' : '') + (i.plan === 'wait' ? '' : '<button data-r6="discard" data-key="' + esc(i.key) + '">' + (i.plan === 'bad' ? '不需要，清掉' : '用雲端的，清掉這台的') + '</button>') + '<button data-r6="save-one" data-key="' + esc(i.key) + '">下載這一筆</button></div></li>').join('') + '</ul>';
@@ -2950,7 +3179,8 @@ window.HGReceiptLink = (function () {
     if (act === 'save-again') return window.saveCase();
     if (act === 'download') return window.downloadCase();
     if (act === 'take-cloud') { const id = currentReceiptId; if (await openCloud(id)) { saveFail = null; drawBar(); } return; }
-    if (act === 'upload') return uploadLeft();
+    if (act === 'safe-check' || act === 'safe-save') return reviewLocal(act==='safe-save');
+    if (act === 'upload' && !canReview(left)) return uploadLeft();
     if (act === 'list') { left.open = !left.open; return drawBar(); }
     if (act === 'rescan') return scanLegacy();
     if (act === 'save-left') return downloadJson({ schema: 1, ...G.keepLedger(left.scan.src.ledger, new Set(left.items.map(i => i.key))) || { revisions: [], rows: [], issues: [], batches: [] }, drafts: G.keepDrafts(left.scan.src.drafts, new Set(left.items.map(i => i.key))) || [] }, '收據_這台的舊資料.json');
@@ -3039,7 +3269,7 @@ window.HGReceiptLink = (function () {
     const params = new URLSearchParams(location.search);
     const wantCase = params.get('case'), wantSide = params.get('side'), wantReceipt = params.get('receipt');
     signedIn = await silentCheck();
-    setCloud(signedIn ? '雲端：已登入。按「儲存到公司雲端」或列印定稿，都會存到雲端。' : '雲端：還沒登入，可以填寫，但不能存檔。', signedIn ? 'ok' : 'warn');
+    setCloud(signedIn ? '雲端：已登入。按「儲存到公司雲端」或列印定稿，都會存到雲端。' : '雲端：請回 ERP 確認登入後再開啟。', signedIn ? 'ok' : 'warn');
     if (signedIn) scanLegacy();
     if (!wantCase && !wantReceipt) return;
     ['case', 'side', 'receipt'].forEach(k => params.delete(k));
@@ -3054,5 +3284,6 @@ window.HGReceiptLink = (function () {
   }, 0);
 })();
 </script>
+</template>
 </body>
 </html>
