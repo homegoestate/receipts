@@ -326,6 +326,239 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
 })();
 </script>
 <template id="financeContent">
+<script>
+// Included inside the pre-existing, verified ERP template. No alternate login, storage or API key.
+function createCaseFinance(kind) {
+  'use strict';
+  const params = new URLSearchParams(location.search), receipt = kind === 'receipt';
+  const routeKeys = ['case', 'quote', 'receipt', 'side'];
+  const badAlias = [...params.keys()].some(k => !routeKeys.includes(k) && /^_?(?:case|quote|receipt)(?:_?id)?$/i.test(k));
+  if (!badAlias && !routeKeys.some(k => params.has(k))) return Object.freeze({active:false});
+  const docName = receipt ? '收據' : '報價';
+  const validCase = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+  const validDoc = id => typeof id === 'string' &&
+    (receipt ? /^[a-zA-Z0-9-]{10,80}$/ : /^[a-zA-Z0-9-]{4,60}$/).test(id) && !/^TEST-/i.test(id);
+  const clean = s => String(s ?? '').trim();
+  const root = document.documentElement;
+  const isConsult = /^#(?:staffConsult|mapConsult)(?:=|&|$)/i.test(location.hash);
+  if (isConsult) root.classList.remove('staff-consult-route');
+  root.dataset.hgCaseWait = '';
+  root.dataset.hgCaseScope = kind;
+  const style = document.createElement('style');
+  style.textContent = [
+    'html[data-hg-case-wait] body > :not(#hgCaseRoute):not(#financeLock){visibility:hidden!important;pointer-events:none!important}',
+    '#hgCaseRoute{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(92vw,560px);max-height:88vh;overflow:auto;border:1px solid #cbd5e1;border-radius:18px;padding:clamp(18px,4vw,28px);color:#16354b;background:#fff;box-shadow:0 12px 40px #18314920;font:16px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}',
+    '#hgCaseRoute::backdrop{background:#eff4f7}#hgCaseRoute h2{font-size:21px;font-weight:750;line-height:1.5;margin:0 0 8px}',
+    '#hgCaseRoute p{margin:0 0 16px;color:#435869}#hgCaseRoute[data-step="error"] p{color:#9a3412}',
+    '#hgCaseRoute .hg-files{display:grid;gap:8px;max-height:38vh;overflow:auto;margin:0 0 16px}',
+    '#hgCaseRoute button,#hgCaseRoute select{display:block;box-sizing:border-box;width:100%;min-height:44px;border-radius:8px;border:1px solid #bfd1d9;background:#f8fafc;color:#16354b;padding:10px 12px;cursor:pointer;font:inherit;text-align:left;white-space:normal;overflow-wrap:anywhere}',
+    '#hgCaseRoute select{margin:5px 0 10px}#hgCaseRoute button:hover{background:#e6f2f6}',
+    '#hgCaseRoute button.hg-create{background:#14675f;border-color:#14675f;color:white;text-align:center;font-weight:700}#hgCaseRoute a,#hgCaseContext a{display:inline-block;color:#075985;text-decoration:underline;text-underline-offset:3px}',
+    '#hgCaseRoute a{margin-top:16px}#hgCaseContext{border-radius:9px;padding:11px 13px;background:#eff8f6;border:1px solid #b9ded9;color:#134e4a;font:14px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}#hgCaseContext strong{display:block}',
+    'html[data-hg-case-scope] :is(#quoteSearch,#savedRecordsList,#hglSugg,#hglBtns [data-act="pick"],#hglBtns [data-act="unlink"],#caseInput,button[onclick="importQuoteJson()"],button[onclick="loadBlankQuote()"],button[onclick="renderSavedRecords(true)"],button[onclick="resetCase()"],button[onclick="freeDemo()"],button[onclick="openReceiptHistory()"],button[onclick="freeOpenLedger()"],button[onclick*="caseInput"]){display:none!important}',
+    'html[data-hg-case-scope] #receiptEditor > div:first-child > div:first-of-type{display:block}html[data-hg-case-scope] #receiptEditor button[onclick="saveCase()"]{width:100%}',
+    '@media print{html[data-hg-case-wait] body,#hgCaseRoute,#hgCaseContext{display:none!important}}'
+  ].join('\n');
+  document.head.append(style);
+  const el = (tag, value) => {
+    const node = document.createElement(tag);
+    if (value != null) node.textContent = value;
+    return node;
+  };
+  const dlg = el('dialog'), title = el('h2'), note = el('p'), choices = el('div');
+  const back = el('a', '回案件管理');
+  const overview = '/case/index.html?progress=1';
+  back.href = overview;
+  dlg.id = 'hgCaseRoute';
+  title.tabIndex = -1;
+  title.style.outline = 'none';
+  dlg.setAttribute('aria-labelledby', title.id = 'hgCaseRouteTitle');
+  note.setAttribute('role','status');
+  dlg.addEventListener('cancel', e => e.preventDefault());
+  dlg.append(title, note, choices, back);
+  document.body.append(dlg);
+  dlg.showModal();
+  const status = (step, subject, detail) => {
+    dlg.dataset.step = step;
+    title.textContent = subject;
+    note.textContent = detail;
+    choices.replaceChildren();
+    title.focus({preventScroll:true});
+  };
+  status('checking', '正在核對案件', '核對完成前不會開單或儲存。');
+  let caseId = params.get('case'), docId = params.get(kind), api, check, opening = false, ready = false;
+  const problem = message => { throw Object.assign(new Error(message), {caseRoute:true}); };
+  const invalidLink = () => problem('連結缺少正確的案件或文件編號，請從案件管理重新開啟。');
+  const invalidDoc = () => problem('無法確認唯一、有效且屬於本案的' + docName + '。請回案件管理查核文件與讀取權限。');
+  const label = c => [clean(c['編號']) || '未編號', clean(c['案名']) || clean(c['地址']) || '未填案名'].join('　');
+  const validVersion = v => Number.isSafeInteger(v) && v > 0;
+  const validState = r => r.status === 'draft' ? r.latest_version === 0 : r.status === 'final' && validVersion(r.latest_version);
+  const eq = id => 'eq.' + encodeURIComponent(id);
+  async function read(path) {
+    const rows = await api(path);
+    check();
+    if (!Array.isArray(rows)) problem('讀取結果不完整，請回案件管理重試。');
+    return rows;
+  }
+  async function currentCase() {
+    back.href = overview;
+    if (!validCase(caseId)) invalidLink();
+    const rows = await read('nexus_data?id=eq.1&select=payload');
+    if (rows.length !== 1 || !Array.isArray(rows[0]?.payload)) problem('無法核對案件清單，請確認讀取權限後重試。');
+    // An archived twin is still an ambiguous identity. Do not filter it out first.
+    const matches = rows[0].payload.filter(c => c && clean(c._caseId) === caseId);
+    if (matches.length > 1) problem('這個系統案件編號重複，請先核對案件資料。');
+    if (matches.length !== 1 || matches[0]._caseId !== caseId || matches[0]._archived)
+      problem('案件不存在、已封存或無權讀取，請回案件管理確認。');
+    back.href = overview + '&case=' + encodeURIComponent(caseId);
+    return matches[0];
+  }
+  function checkRow(row, id, expected) {
+    const data = row?.data;
+    if (!validDoc(id) || !validCase(expected) || !validVersion(row?.version) || row.test !== false || !data ||
+        typeof data !== 'object' || Array.isArray(data) || data.archived || data._status === 'archived') invalidDoc();
+    if (receipt) {
+      if (row.receipt_id !== id || row.case_id !== expected || data._receiptId !== id || data.extra?.caseId !== expected ||
+          data.extra?.test || !validState(row) || data._archivedAt) invalidDoc();
+      try { window.validateReceiptDraft(data); } catch { invalidDoc(); }
+    } else {
+      if (row.id !== id || data.meta?.quoteId !== id || data.meta.caseId !== expected ||
+          !Array.isArray(data.items) || data.items.some(i => !i || typeof i !== 'object' || Array.isArray(i))) invalidDoc();
+    }
+    return row;
+  }
+  async function documentRow(id) {
+    if (!validDoc(id)) invalidLink();
+    // Only the legacy receipt-only link can derive its case from the receipt.
+    const query = receipt
+      ? 'case_receipts?receipt_id=' + eq(id) + (caseId ? '&case_id=' + eq(caseId) : '') +
+        '&test=eq.false&select=receipt_id,case_id,status,test,version,latest_version,data,revisions,firm,client,updated_at,updated_by'
+      : 'office_records?kind=eq.quotation&id=' + eq(id) + '&data->meta->>caseId=' + eq(caseId) + '&test=eq.false&select=id,version,test,data';
+    const rows = await read(query + '&limit=2');
+    if (rows.length !== 1) invalidDoc();
+    const row = rows[0];
+    return checkRow(row, id, caseId ?? row?.case_id);
+  }
+  async function list() {
+    const path = receipt
+      ? 'case_receipts?case_id=' + eq(caseId) + '&test=eq.false&status=in.(draft,final)&select=receipt_id,case_id,test,status,latest_version,linked:data->extra->>caseId,receipt_date,side&order=updated_at.desc,receipt_id.asc'
+      : 'office_records?kind=eq.quotation&data->meta->>caseId=' + eq(caseId) + '&test=eq.false&data->>archived=is.null&select=id,test,version,case_id:data->meta->>caseId,quote_id:data->meta->>quoteId,subject:data->>subject&order=updated_at.desc,id.asc';
+    const docs = new Map();
+    for (let offset = 0; ; offset += 100) {
+      const page = await read(path + '&limit=100&offset=' + offset);
+      for (const row of page) {
+        const id = receipt ? row?.receipt_id : row?.id;
+        if (!validDoc(id) || docs.has(id) || row.test !== false || row.case_id !== caseId ||
+            (receipt ? row.linked !== caseId || !validState(row) : row.quote_id !== id || !validVersion(row.version))) invalidDoc();
+        const side = row.side === 'seller' ? '賣方' : row.side === 'buyer' ? '買方' : '其他';
+        const text = receipt ? [row.receipt_date,side,row.status === 'draft' ? '草稿' : '定稿 v' + row.latest_version]
+                             : [row.subject || '未命名報價', 'v' + row.version];
+        docs.set(id, text.filter(Boolean).join('　'));
+      }
+      if (page.length < 100) return docs;
+    }
+  }
+  function showError(error) {
+    status('error', '尚未開啟' + docName, error?.caseRoute ? error.message : '連線或權限核對失敗，請回案件管理重新開啟。');
+  }
+  function allowEditor(c) {
+    check();
+    const badge = el('section'), link = el('a', '查看本案文件或新增' + docName);
+    link.href = location.pathname + '?case=' + encodeURIComponent(caseId);
+    badge.id = 'hgCaseContext';
+    badge.append(el('strong', '案件管理　' + label(c)), link, '　', back);
+    if (receipt) {
+      document.getElementById('receiptSide').disabled = true;
+      badge.append(el('div', '買賣方不同時，請分開新增收據。'));
+    }
+    document.getElementById(receipt ? 'hgCaseLink' : 'portalBanner').after(badge);
+    ready = true;
+    dlg.close();
+    dlg.remove();
+    delete root.dataset.hgCaseWait;
+  }
+  async function start(options) {
+    api = options.api;
+    check = options.check;
+    async function open(id, side, knownRow) {
+      if (opening) return;
+      opening = true;
+      status('checking', '正在核對' + docName, '核對完成前不會開單或儲存。');
+      try {
+        const c = await currentCase();
+        if (id) {
+          const row = knownRow || await documentRow(id);
+          if (!options.existing(row)) problem('未取代目前的內容，請回案件管理重新開啟。');
+        } else if (!options.create(c, side)) {
+          problem('未新增' + docName + '，請回案件管理重新開啟。');
+        }
+        docId = id;
+        allowEditor(c);
+      } catch (e) { showError(e); }
+    }
+    try {
+      if (!['CEO','MANAGER','SENIOR','ACCOUNTING','OPS'].includes(window.hgFinance?.identity?.roleCode)){
+        back.href = location.pathname;
+        back.textContent = '回到'+docName+'系統';
+        return status('error', '目前職位未開放案件管理', '可從下方回到'+docName+'系統使用原有功能。');
+      }
+      if (badAlias || isConsult || routeKeys.some(k => params.getAll(k).length > 1) || params.has(receipt ? 'quote' : 'receipt') ||
+          (params.has(kind) && !validDoc(docId)) || (params.has('side') && (!receipt || docId || !['buyer','seller','other'].includes(params.get('side')))))
+        invalidLink();
+      if (receipt && docId && !params.has('case')) {
+        const row = await documentRow(docId);
+        caseId = row.case_id;
+        return open(docId, null, row);
+      }
+      if (!validCase(caseId)) invalidLink();
+      if (docId) return open(docId);
+      const c = await currentCase(), docs = await list();
+      status('choose', label(c), docs.size ? '請選擇已連結的' + docName + '，或新增一張。' : '目前沒有可開啟的同案' + docName + '。');
+      if (docs.size) {
+        const files = el('div');
+        files.className = 'hg-files';
+        for (const [id, text] of docs) {
+          const button = el('button', text);
+          const number = el('small', id);
+          number.style.cssText = 'display:block;font-size:13px;line-height:1.6;color:#526979';
+          button.append(number);
+          button.type = 'button';
+          button.dataset.doc = id;
+          button.onclick = () => open(id);
+          files.append(button);
+        }
+        choices.append(files);
+      }
+      let side;
+      if (receipt) {
+        side = el('select');
+        side.id = 'hgCaseSide';
+        const caption = el('label', '新增收據時要帶入哪一方？');
+        caption.htmlFor = side.id;
+        for (const [value, text] of [['other','只帶標的，抬頭自行填寫'],['buyer','買方及代辦費套組'],['seller','賣方及代辦費套組']]) {
+          const opt = el('option', text);
+          opt.value = value;
+          side.append(opt);
+        }
+        side.value = params.get('side') || 'other';
+        choices.append(caption, side);
+      }
+      const create = el('button', '新增' + docName);
+      create.className = 'hg-create';
+      create.type = 'button';
+      create.onclick = () => open(null, side?.value);
+      choices.append(create);
+    } catch (e) { showError(e); }
+  }
+  async function beforeWrite(linked, id) {
+    if (!ready || linked !== caseId || !validDoc(id) || (docId && docId !== id)) invalidDoc();
+    return currentCase();
+  }
+  return Object.freeze({active:true, start, currentCase, beforeWrite, checkRow, documentRow, get id(){return caseId;}});
+}
+
+const hgCaseFinance = createCaseFinance("receipt");
+</script>
 
     <div id="receiptEditor" class="w-full md:w-[400px] bg-white border-r border-gray-300 flex flex-col z-20 shadow-2xl no-print h-full">
         <div class="p-4 bg-slate-800 text-white shrink-0">
@@ -339,7 +572,7 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
                     <span aria-hidden="true"></span> 儲存到公司雲端
                 </button>
             </div>
-            <p style="font-size:12px;line-height:1.6;color:#cbd5e1;margin:0 0 10px">收據只存在公司雲端，不留在這台電腦。要改以前的收據，按「存檔紀錄」開啟。<button type="button" onclick="downloadCase()" style="text-decoration:underline">下載 JSON</button></p>
+            <p style="font-size:12px;line-height:1.6;color:#cbd5e1;margin:0 0 10px">收據只存在公司雲端，不留在這台電腦。<span id="receiptHistoryHint">要改以前的收據，按「存檔紀錄」開啟。</span><button type="button" onclick="downloadCase()" style="text-decoration:underline">下載 JSON</button></p>
             <button onclick="resetCase()" class="w-full bg-slate-700 hover:bg-red-600 text-gray-300 hover:text-white py-1.5 rounded text-xs transition border border-slate-600">
                 <span aria-hidden="true"></span> 開啟新案件 (清空)
             </button>
@@ -649,7 +882,7 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
     };
 
     let portalUser = null;
-    let currentReceiptId = null;
+    let currentReceiptId = hgCaseFinance.active ? "" : null;
     let currentReceiptCreatedMeta = null;
     let auditTrail = [];
 
@@ -757,7 +990,7 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
         // 通知父層此模組已準備好接收登入身份
         try { window.parent && window.parent.postMessage({ type: 'HG_MODULE_READY', module: 'receipts' }, '*'); } catch(e) {}
 
-        if (!currentReceiptId) currentReceiptId = generateReceiptId();
+        if (!currentReceiptId && !hgCaseFinance.active) currentReceiptId = generateReceiptId();
         updatePortalBadge();
     }
 
@@ -2249,7 +2482,7 @@ window.HGReceiptLink = (function () {
     let ex = {}; try { ex = consult?.extra?.() || {}; } catch (e) { ex = {}; }
     return Object.keys(ex).length > 0 || !!(staffBinding && staffBinding.receiptId === currentReceiptId) || !!(cloud.id === currentReceiptId && cloud.consult);
   }
-  function canSuggest() { return !!L && signedIn && !lockedNow() && !consultOn(); }
+  function canSuggest() { return !hgCaseFinance.active && !!L && signedIn && !lockedNow() && !consultOn(); }
   function drawSugg() {
     const sg = $('hglSugg'); if (!sg) return;
     let list = [];
@@ -2408,6 +2641,14 @@ window.HGReceiptLink = (function () {
     if (!window.confirmReceiptReplace()) return false;
     const keep = window.confirm; window.confirm = () => true;     // 開新收據：前面已確認過未存檔變更，不再重複詢問
     try { window.resetCase(); } finally { window.confirm = keep; }
+    if (hgCaseFinance.active) {
+      for (const group of ["firm","clientType"]) {
+        const original = document.querySelector("input[name=" + group + "][checked]");
+        if (original) original.checked = true;
+      }
+      for (const id of ["discountName","adjustName"]) $(id).value = $(id).defaultValue;
+      $("internalPrint").checked = false;
+    }
     setLink(c);
     if (side === 'buyer' || side === 'seller') { $('receiptSide').value = side; window.applyReceiptSide(side); }
     fillParties(c, side);
@@ -2470,7 +2711,7 @@ window.HGReceiptLink = (function () {
     if (act === 'refill' && link) {
       if (!confirm('用案件目前的資料覆蓋抬頭、統編與案件標的？代辦費與規費金額不變。')) return;
       try {
-        const c = (await loadCases(true)).find(x => x._caseId === link.caseId);
+        const c = hgCaseFinance.active ? await hgCaseFinance.currentCase() : (await loadCases(true)).find(x => x._caseId === link.caseId);
         if (!c) return alert('雲端找不到這件案件（可能已封存）。');
         setLink(c); fillParties(c, window.ReceiptCatalog ? window.ReceiptCatalog.side() : 'other');
       } catch (e) { alert('讀取案件失敗：' + e.message); }
@@ -2485,7 +2726,11 @@ window.HGReceiptLink = (function () {
     try {
       const rows = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=*');
       if (!rows.length) { alert('雲端找不到這張收據。'); return false; }
-      const row = rows[0], d = row.data || {};
+      return presentReceipt(rows[0]);
+    } catch (e) { alert("雲端收據開啟失敗：" + e.message); return false; }
+  }
+  function presentReceipt(row) {
+      const id = row.receipt_id, d = row.data || {};
       if (unsynced.has(row.receipt_id)) { alert('這張收據有一份已列印、還沒補存到雲端的版本，請先按「補存到雲端」。'); return false; }
       if (!window.confirmReceiptReplace()) return false;
       rememberRevisions(row.receipt_id, row);
@@ -2502,7 +2747,6 @@ window.HGReceiptLink = (function () {
       if (saveFail && saveFail.id === id) saveFail = null;
       drawBar();
       return true;
-    } catch (e) { alert('雲端收據開啟失敗：' + e.message); return false; }
   }
 
   let chain = Promise.resolve();
@@ -2519,11 +2763,22 @@ window.HGReceiptLink = (function () {
       delete data.receiptId;
     }
     if (!data) return fail('rejected', '找不到收據內容，還沒存檔。');
+    if (hgCaseFinance.active) {
+      try { await hgCaseFinance.beforeWrite(data.extra?.caseId, id); }
+      catch { return fail("rejected", "未能確認本案仍有效，請回案件管理核對。"); }
+    }
     if (opt.stamp) attempts.set(id, (attempts.get(id) || new Set()).add(opt.stamp));
     const ex = data.extra || {};
     const revs = localRevisions(id).filter(r => r.synced || r.printed || (opt.rev && r.data.version === opt.rev.data.version));
     try {
-      const found = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=receipt_id,status,test,version,latest_version,revisions,data,updated_by,updated_at');
+      const found = await api('case_receipts?receipt_id=eq.' + enc(id) + '&select=receipt_id,case_id,status,test,version,latest_version,revisions,data,updated_by,updated_at');
+      if (hgCaseFinance.active) {
+        if (!Array.isArray(found) || found.length > 1 || (!found.length && cloud.id === id)) return fail("rejected", "雲端收據編號不明或資料已變更，請重新核對。");
+        if (found.length) {
+          try { hgCaseFinance.checkRow(found[0], id, hgCaseFinance.id); }
+          catch { return fail("rejected", "原收據已作廢、非本案或資料不一致，請重新核對。"); }
+        }
+      }
       const row = Array.isArray(found) && found[0] || null;
       if (row && row.status === 'void' && !opt.archive) return fail('rejected', '這張收據在雲端已作廢，不能再修改。請另開新收據。');
       const prior = row?.data?.mapConsultSettlement, proof = opt.consult;
@@ -2977,6 +3232,7 @@ window.HGReceiptLink = (function () {
   }
   let fileSource = null;   // 還原備份檔時的來源（不寫進瀏覽器）
   async function scanLegacy(again) {
+    if (hgCaseFinance.active) return;
     if (!signedIn) return;
     const scan = fileSource ? { file: true, src: fileSource } : { draftsRaw: readRaw(LEGACY_DRAFTS), ledgerRaw: readRaw(LEGACY_LEDGER) };
     if (!scan.file && !scan.draftsRaw && !scan.ledgerRaw) { left = null; drawBar(); return; }
@@ -3278,21 +3534,19 @@ window.HGReceiptLink = (function () {
     return;
   }
   setTimeout(async () => {
-    const params = new URLSearchParams(location.search);
-    const wantCase = params.get('case'), wantSide = params.get('side'), wantReceipt = params.get('receipt');
     signedIn = await silentCheck();
     setCloud(signedIn ? '雲端：已登入。按「儲存到公司雲端」或列印定稿，都會存到雲端。' : '雲端：請回 ERP 確認登入後再開啟。', signedIn ? 'ok' : 'warn');
-    if (signedIn) scanLegacy();
-    if (!wantCase && !wantReceipt) return;
-    ['case', 'side', 'receipt'].forEach(k => params.delete(k));
-    try { history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '')); } catch (e) {}
-    try { await token(); } catch (e) { setCloud('雲端：' + e.message, 'warn'); return; }
-    if (wantReceipt) return openCloud(wantReceipt);
-    try {
-      const c = (await loadCases(true)).find(x => x._caseId === wantCase);
-      if (!c) return alert('找不到網址指定的案件（可能已封存）。');
-      applyCase(c, ['buyer', 'seller'].includes(wantSide) ? wantSide : 'other');
-    } catch (e) { alert('讀取案件失敗：' + e.message); }
+    if (!hgCaseFinance.active) { if (signedIn) scanLegacy(); return; }
+    $("receiptHistoryHint").textContent = "請從下方本案文件開啟舊收據。";
+    await hgCaseFinance.start({
+      api(path) { if (!signedIn) throw Error("登入失效"); return api(path); },
+      check: () => window.hgFinance.check(auth?.currentUser),
+      existing: presentReceipt,
+      create(c, side) {
+        if (!["buyer", "seller", "other"].includes(side)) return false;
+        return applyCase(c, side);
+      }
+    });
   }, 0);
 })();
 </script>
