@@ -224,6 +224,8 @@ html body div#financeLock,html.staff-consult-route body div#financeLock{position
 #financeLock button{background:#eef3f7;color:#203c51;border:1px solid #cedae3}
 html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finance-open] body div#financeLock,html body #financeLock [hidden]{display:none!important}
 @media print { html:not([data-finance-open]) body {display:none!important} }
+.hg-view27{display:none}html[data-hg-view27] .hg-view27{display:block;margin:0 0 10px;padding:10px 12px;border-radius:9px;border:1px solid #b9ded9;background:#eff8f6;color:#134e4a;font:14px/1.7 system-ui,"Noto Sans TC",sans-serif}
+html[data-hg-view27] :is(button[onclick="saveCase()"],button[onclick="document.getElementById('caseInput').click()"],button[onclick="saveReceiptRecordOnly()"],button[onclick="archiveCurrentReceipt()"],button[onclick^="archiveReceiptRecord"],button[onclick="exportReceiptRecords()"],button[onclick="freeOpenLedger()"],button[onclick="freeMarkReported()"],button[onclick^="openOptionManager"],[data-r6="retry"],[data-r6="save-again"],[data-r6="safe-check"],[data-r6="safe-save"],[data-r6="upload"],[data-r6="use-local"]){display:none!important}
 </style>
 <div id="financeLock" role="status" aria-live="polite"><article>
 <small>宏國地政｜易丞地政 · ERP</small>
@@ -236,7 +238,7 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
   'use strict';
   const portalConfig = {"apiKey":"AIzaSyCSOS-36oQ6hTyhtD2vrez3QGvPdvwMOIw","authDomain":"mainmanagement-1f3d2.firebaseapp.com","databaseURL":"https://mainmanagement-1f3d2-default-rtdb.firebaseio.com","projectId":"mainmanagement-1f3d2","appId":"1:916729301354:web:11d81d965c2127b0a17d13"};
   const sharedConfig = {"apiKey":"AIzaSyCcSH0HQutt6rYcFWjCKOpTSWkBDeinyvw","authDomain":"homego-system.firebaseapp.com","databaseURL":"https://homego-system-default-rtdb.firebaseio.com","projectId":"homego-system","storageBucket":"homego-system.firebasestorage.app","messagingSenderId":"679007509034","appId":"1:679007509034:web:df50010c5ab8cd7f964153"};
-  const roles = {"CEO":"執行長","MANAGER":"主管","SENIOR":"地政士/資深助理","ACCOUNTING":"會計","OPS":"一般助理","STAFF":"一般人員"};
+  const roles = {"CEO":"執行長","CHAIR":"董事長","MANAGER":"主管","SENIOR":"地政士/資深助理","ACCOUNTING":"會計","OPS":"一般助理","STAFF":"一般人員"};
   const root = document.documentElement;
   const el = id => document.getElementById(id);
   const again = el('financeAgain');
@@ -293,7 +295,7 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
     const person = (await profile.get()).val();
     if (!current() || person?.isActive !== true || (person.name && person.name !== employee)) return denied();
     const code = person.roleCode || 'STAFF';
-    identity = Object.freeze({name:employee, roleCode:code, role:roles[code]||'同仁', source:'verified-erp', isManager:['MANAGER','CEO'].includes(code), canReview:['CEO','MANAGER','SENIOR'].includes(code)});
+    identity = Object.freeze({name:employee, roleCode:code, role:roles[code]||'同仁', source:'verified-erp', readOnly:code==='CHAIR', isManager:['MANAGER','CEO'].includes(code), canReview:['CEO','MANAGER','SENIOR'].includes(code)});
     for (const app of [main,shared]) app.auth().onAuthStateChanged(() => { if (!current()) stop(); },failed);
     portal.on('value',snap=>{const v=snap.val(); if(v?.active!==true||v.account!==member.account||v.employee!==member.employee) denied();},denied);
     module.on('value',snap=>{if(snap.val()?.active!==true) denied();},denied);
@@ -311,6 +313,7 @@ html[data-finance-open] body div#financeLock,html.staff-consult-route[data-finan
     clearTimeout(timeout);
     launched = allowed = true;
     template.replaceWith(template.content);
+    if (identity.readOnly) root.setAttribute('data-hg-view27','');
     root.setAttribute('data-finance-open','');
     for (const tag of scripts) {
       if (!current()) return stop();
@@ -683,7 +686,7 @@ function createCaseFinance(kind) {
   }
   function allowEditor(c) {
     check();
-    const badge = el('section'), link = el('a', '查看本案文件或新增' + docName);
+    const badge = el('section'), link = el('a', window.hgFinance?.identity?.readOnly ? '查看本案其他' + docName : '查看本案文件或新增' + docName);
     link.href = location.pathname + '?case=' + encodeURIComponent(caseId);
     badge.id = 'hgCaseContext';
     badge.append(el('strong', '案件管理　' + label(c)), link, '　', back);
@@ -728,7 +731,9 @@ function createCaseFinance(kind) {
       } catch (e) { showError(e); }
     }
     try {
-      if (!['CEO','MANAGER','SENIOR','ACCOUNTING','OPS'].includes(window.hgFinance?.identity?.roleCode)){
+      const view27 = window.hgFinance?.identity?.readOnly === true;
+      if (view27 && params.has('carry')) return status('error', '這個帳號只供查看', '帶入明細會新增單據，請由承辦同仁處理。可從下方回案件管理。');
+      if (!view27 && !['CEO','MANAGER','SENIOR','ACCOUNTING','OPS'].includes(window.hgFinance?.identity?.roleCode)){
         back.href = location.pathname;
         back.textContent = '回到'+docName+'系統';
         return status('error', '目前職位未開放案件管理', '可從下方回到'+docName+'系統使用原有功能。');
@@ -745,7 +750,7 @@ function createCaseFinance(kind) {
       if (!validCase(caseId)) invalidLink();
       if (docId) return open(docId);
       const c = await currentCase(), used = new Set(), docs = await list(used);
-      status('choose', label(c), docs.size ? '請選擇已連結的' + docName + '，或新增一張。' : '目前沒有可開啟的同案' + docName + '。');
+      status('choose', label(c), docs.size ? (view27 ? '請選擇要查看的' + docName + '。' : '請選擇已連結的' + docName + '，或新增一張。') : '目前沒有可開啟的同案' + docName + '。');
       if (docs.size) {
         const files = el('div');
         files.className = 'hg-files';
@@ -761,6 +766,7 @@ function createCaseFinance(kind) {
         }
         choices.append(files);
       }
+      if (view27) return;
       let side;
       if (receipt) {
         side = el('select');
@@ -817,6 +823,7 @@ const hgCaseFinance = createCaseFinance("receipt");
                     <span aria-hidden="true"></span> 儲存到公司雲端
                 </button>
             </div>
+            <p class="hg-view27"><b>董事長帳號：可以查看和試算，已定稿的收據可以再印一次。</b><br>從「存檔紀錄」開啟收據。這裡改的內容不會存檔，要修改或作廢請交給承辦同仁。</p>
             <p style="font-size:12px;line-height:1.6;color:#cbd5e1;margin:0 0 10px">收據只存在公司雲端，不留在這台電腦。<span id="receiptHistoryHint">要改以前的收據，按「存檔紀錄」開啟。</span><button type="button" onclick="downloadCase()" style="text-decoration:underline">下載 JSON</button></p>
             <button onclick="resetCase()" class="w-full bg-slate-700 hover:bg-red-600 text-gray-300 hover:text-white py-1.5 rounded text-xs transition border border-slate-600">
                 <span aria-hidden="true"></span> 開啟新案件 (清空)
@@ -2118,6 +2125,7 @@ async function prepare(){
  const local=state.revisions.filter(x=>x.data.id===currentReceiptId).sort((a,b)=>b.data.version-a.data.version)[0];
  const remote=window.HGReceiptCloud?.remote(currentReceiptId);
  const prior=remote&&remote.version>(local?.data.version||0)?{data:{version:remote.version,digest:remote.digest},snapshot:{firm:remote.firm,client:remote.client},remote}:local;
+ if(window.hgFinance?.identity?.readOnly&&!(prior&&prior.data.digest===digest))throw Error('董事長帳號只能再印已定稿、沒有改過的收據。請從「存檔紀錄」重新開啟後再印。');
  if(prior&&prior.snapshot.firm!==snap.firm)throw Error('同一收據不能跨事務所改版，請開新案件');
  if(prior&&prior.snapshot.client!==snap.client&&!confirm('原輸出版本屬於「'+prior.snapshot.client+'」。確定是同一案件抬頭更正？另一客戶請取消並開啟新案件。'))throw Error('已取消更改原收據抬頭');
  let r;
@@ -2365,7 +2373,7 @@ const inputHandler=handleEditorInput;window.handleEditorInput=function(type,i,fi
 document.addEventListener('focusout',e=>{if(/^in-(service|tax)-(name|price)-\d+$/.test(e.target.id))safely(remember);});
 function bindOperator(force=false){const input=$('freeOperator');if(portalUser?.name){if(force||!input.value.trim())input.value=portalUser.name;input.readOnly=true;$('operatorSource').textContent='已帶入總控制管理：'+portalUser.name;}else{input.readOnly=false;$('operatorSource').textContent='未收到總控制管理登入資料，可先手動填寫。';}}
 const portalSetter=setPortalUser;setPortalUser=function(user,persist=true){const result=portalSetter(user,false);if(result){bindOperator(true);calculateTotal();}return result;};
-const hydrate=hydrateReceiptForm;hydrateReceiptForm=function(d){hydrate(d);side=d.extra?.side||'other';$('receiptSide').value=side;bindOperator(true);syncAmount();};
+const hydrate=hydrateReceiptForm;hydrateReceiptForm=function(d){hydrate(d);side=d.extra?.side||'other';$('receiptSide').value=side;bindOperator(true);if(window.hgFinance?.identity?.readOnly&&d.extra?.operator){$('freeOperator').value=d.extra.operator;$('operatorSource').textContent='原承辦人：'+d.extra.operator;}syncAmount();};
 const reset=resetCase;window.resetCase=function(){const before=currentReceiptId;reset();if(before!==currentReceiptId){side='other';$('receiptSide').value=side;bindOperator(true);syncAmount();}};
 window.rememberReceiptFees=remember;
 window.renderManagerOpts=function(){
@@ -2413,7 +2421,7 @@ window.receiptSignature=signature;
 window.receiptDirty=()=>signature()!==savedSignature;
 const PAGE_TITLE='宏國｜易丞 收據與印花稅核對';
 window.confirmReceiptReplace=()=>signature()===savedSignature||confirm('目前有尚未儲存的變更，確定取代？如需保留請取消並先按「儲存到公司雲端」。');
-window.addEventListener('beforeunload',e=>{if(signature()!==savedSignature){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(!window.hgFinance?.identity?.readOnly&&signature()!==savedSignature){e.preventDefault();e.returnValue='';}});
 function syncTitle(){document.title=PAGE_TITLE;$('paper').classList.toggle('test-copy',$('freeTest').checked||currentReceiptId.startsWith('TEST-'));}
 document.addEventListener('input',syncTitle);
 document.addEventListener('change',syncTitle);
@@ -2776,7 +2784,7 @@ window.HGReceiptLink = (function () {
     let ex = {}; try { ex = consult?.extra?.() || {}; } catch (e) { ex = {}; }
     return Object.keys(ex).length > 0 || !!(staffBinding && staffBinding.receiptId === currentReceiptId) || !!(cloud.id === currentReceiptId && cloud.consult);
   }
-  function canSuggest() { return !hgCaseFinance.active && !!L && signedIn && !lockedNow() && !consultOn(); }
+  function canSuggest() { return !window.hgFinance?.identity?.readOnly && !hgCaseFinance.active && !!L && signedIn && !lockedNow() && !consultOn(); }
   function drawSugg() {
     const sg = $('hglSugg'); if (!sg) return;
     let list = [];
@@ -2860,11 +2868,12 @@ window.HGReceiptLink = (function () {
     try { await initFirebase(); const u = await firstUser(); if (!u) return false; await checkAccess(u); return true; } catch (e) { return false; }
   }
   async function api(path, opt = {}) {
+    if (window.hgFinance?.identity?.readOnly && !/^(GET|HEAD)$/i.test(opt.method || 'GET')) throw Object.assign(new Error('董事長帳號只供查看、試算和列印，這次沒有存檔。'), { status: 403, code: 'HG_VIEW27' });
     const headers = { apikey: KEY, Authorization: 'Bearer ' + await token(), Accept: 'application/json', ...(opt.body ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers || {}) };
     if (staffUid && auth.currentUser?.uid !== staffUid) throw Error('員工身分已改變，請重開此筆詢問。');
     const res = await fetch(SB + '/rest/v1/' + path, { ...opt, headers, cache: 'no-store' });
     const text = await res.text(); let data = null; try { data = text ? JSON.parse(text) : null; } catch (e) {}
-    if (!res.ok) { const err = new Error((data && (data.message || data.hint)) || text || ('HTTP ' + res.status)); err.status = res.status; err.code = data && data.code; if (err.code === 'PT409') err.status = 409; throw err; }
+    if (!res.ok) { const err = new Error((data && (data.message || data.hint)) || text || ('HTTP ' + res.status)); err.status = res.status; err.code = data && data.code; if (err.code === 'PT409') err.status = 409; if (err.code === '42501' && /row-level|permission denied/i.test(err.message)) err.message = '您的帳號還沒有開通案件資料，請執行長到「CEO 人員管理」開通。'; throw err; }
     return data;
   }
 
